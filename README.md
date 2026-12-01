@@ -24,7 +24,7 @@ Everything lives in your own Cloudflare account: two D1 databases, two Durable O
 | Organise | Folders (drag notes onto folders), inline `#tags`, favorite / pin / archive, trash with 30-day purge |
 | Search | Command palette (Ctrl/Cmd+K), D1 FTS5 + CJK substring fallback, recents; optional semantic / hybrid search via Workers AI |
 | History | Version snapshot on every content change, restore from Version history; retention cron (50 per note) |
-| Attachments | Paperclip button, paste or drag & drop into the editor uploads a file (≤ 5 MB) and inserts a Markdown image / link at the cursor. Attachments are **real Drive files** in `/Attachments/<note title>/` (see [Attachments are Drive files](#attachments-are-drive-files)) |
+| Attachments | Paperclip button, paste or drag & drop into the editor uploads a file (≤ 5 MB) and inserts a Markdown image / link at the cursor. Attachments are **real Drive files** in one `/Attachments` folder (see [Attachments are Drive files](#attachments-are-drive-files)) |
 | Insert from Drive | Drive button in the editor toolbar opens a small folder browser; picking a file inserts a link to it (image syntax for images). In the Drive, a file's right-click menu has **Insert into current note** |
 | Sharing & export | Public share links `/s/:slug` with optional passphrase and expiry; JSON / Markdown export |
 | Backups | Manual and scheduled (cron) backups to your own WebDAV or S3, credentials encrypted with `BACKUP_ENCRYPTION_KEY` |
@@ -137,17 +137,17 @@ There is one file store. A file attached to a note (paperclip, paste, drag & dro
 through the Drive store as a normal Drive file:
 
 ```
-/Attachments/<note title>/<file name>        e.g. /Attachments/Trip plan/photo.png
+/Attachments/<file name>        e.g. /Attachments/photo.png
 ```
 
-- The folder name is the note title made safe for a file name (`/ \ : * ? " < > |` and control characters removed,
-  at most 120 characters, `Untitled` when empty). A name that already exists gets a file-manager suffix:
+- All note attachments go into the one `/Attachments` folder (no per-note subfolders). The file name is made safe
+  (`/ \ : * ? " < > |` and control characters removed). A name that already exists gets a file-manager suffix:
   `photo.png`, `photo (2).png`, `photo (3).png` …
 - The file shows in the Drive tab and over WebDAV, and can be previewed, renamed, moved, copied and deleted there like
   any other file.
 - The note gets a Markdown image (`![photo.png](…)`) or link (`[report.pdf](…)`) to the stable URL
   `/api/drive/file/<path>`, each path segment percent-encoded, e.g.
-  `/api/drive/file/Attachments/Trip%20plan/photo.png`. It needs the normal session cookie, so it works in the editor
+  `/api/drive/file/Attachments/photo.png`. It needs the normal session cookie, so it works in the editor
   preview and anywhere you are signed in.
 - **Insert from Drive** (Drive button in the editor toolbar) links any existing Drive file the same way, including
   big files uploaded with the Drive's chunked uploader (up to 50 MB). In the Drive, right-click a file →
@@ -156,15 +156,13 @@ through the Drive store as a normal Drive file:
   `/s/<slug>/file/…`. That route serves only Drive files the shared note links to (anything else is 404), follows the
   share's expiry and trash state, and for passphrase-protected shares requires the unlock cookie set when the
   passphrase was entered. The rest of the Drive stays private.
-- **Deleting a note does not delete its Drive files.** You manage them in the Drive (delete the
-  `/Attachments/<note title>` folder when you no longer need it).
+- **Deleting a note does not delete its Drive files.** You manage them in the Drive's `/Attachments`
+  folder.
 - **Renaming or moving a file or folder** in the Drive tab or over WebDAV (`MOVE`) rewrites the links in every note
   that pointed at the old path; each rewritten note gets a version snapshot and a normal version bump, so an editor
   open on that note elsewhere reports a conflict and reloads. The link text (`![old name.png]`) is left as it was.
   `COPY` does not change notes. A link to a file that was **deleted** stays in the note and shows as a broken
   image / link. Files changed outside Roost's Worker (for example by editing the D1 tables directly) are not tracked.
-- Renaming a note does not rename its `/Attachments/<note title>` folder; new attachments then go to a folder with
-  the new title. Existing links keep working.
 - JSON export lists, per note, the Drive paths it links to (`drive_files`). File bytes are not inside the export or
   the off-site note backups; back them up through WebDAV (for example with `rclone sync`).
 

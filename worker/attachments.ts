@@ -8,7 +8,7 @@ import { afterContentChange, notifySyncHub } from "./notes";
 
 /**
  * Note attachments ARE Drive files. An upload from a note (paperclip, paste, drag & drop) is written
- * through the Drive store to `/Attachments/<note title>/<file name>` in roost-files (`nodes` + `chunks`),
+ * through the Drive store to `/Attachments/<file name>` in roost-files (`nodes` + `chunks`),
  * so it shows in the Drive tab and over WebDAV and can be renamed, moved and deleted there.
  * The note gets a Markdown link to the stable URL `/api/drive/file/<path>`.
  *
@@ -20,20 +20,10 @@ export const MAX_ATTACHMENT_SIZE = 5 * 1024 * 1024;
 export const attachmentRoutes = new Hono<AppEnv>();
 attachmentRoutes.use("*", requireAuth);
 
-/** The folder for a note's attachments, created on demand. */
-async function attachmentFolder(db: D1Database, noteTitle: string): Promise<string> {
+/** All note attachments go flat into /Attachments (created on demand). */
+async function attachmentFolder(db: D1Database): Promise<string> {
   await store.mkdirp(db, ATTACHMENTS_ROOT);
-  const want = store.joinPath(ATTACHMENTS_ROOT, sanitizeSegment(noteTitle));
-  const existing: any = await store.getNode(db, want);
-  if (existing && !existing.is_folder) {
-    // A file squats on the folder name: use the next free folder name instead.
-    const names = (await store.listChildren(db, ATTACHMENTS_ROOT)).map((r: any) => r.name as string);
-    const alt = store.joinPath(ATTACHMENTS_ROOT, uniqueName(store.baseName(want), names));
-    await store.createFolder(db, alt);
-    return alt;
-  }
-  if (!existing) await store.createFolder(db, want);
-  return want;
+  return ATTACHMENTS_ROOT;
 }
 
 function safeFileName(name: string): string {
@@ -52,18 +42,16 @@ attachmentRoutes.post("/", async (c) => {
 
   const noteIdRaw = form?.get("note_id");
   const noteId = typeof noteIdRaw === "string" && noteIdRaw ? noteIdRaw : null;
-  let title = "Unsorted";
   if (noteId) {
-    const note = await c.env.DB.prepare(`SELECT id, title FROM notes WHERE id = ?1 AND account_id = ?2`)
+    const note = await c.env.DB.prepare(`SELECT id FROM notes WHERE id = ?1 AND account_id = ?2`)
       .bind(noteId, accountId)
-      .first<{ id: string; title: string }>();
+      .first<{ id: string }>();
     if (!note) return c.json({ error: "note_not_found" }, 400);
-    title = note.title || "Untitled";
   }
 
   const db = c.env.FILES_DB;
   try {
-    const folder = await attachmentFolder(db, title);
+    const folder = await attachmentFolder(db);
     const names = (await store.listChildren(db, folder)).map((r: any) => r.name as string);
     const name = uniqueName(safeFileName(file.name || "file"), names);
     const path = store.joinPath(folder, name);

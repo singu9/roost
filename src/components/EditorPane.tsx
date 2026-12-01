@@ -179,7 +179,7 @@ export function EditorPane(props: Props) {
 
   /**
    * Upload files as attachments of this note. They become normal Drive files under
-   * /Attachments/<note title>/ and the note gets a Markdown link / image to each.
+   * /Attachments/ and the note gets a Markdown link / image to each.
    */
   const [attaching, setAttaching] = useState(false);
   async function attachFiles(list: FileList | File[] | null, pos: number | null = null): Promise<void> {

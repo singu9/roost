@@ -92,9 +92,9 @@ with sync_playwright() as p:
         full2 = J(f"fetch('/api/notes/{nid}').then(r=>r.json())")['note']
         ok('edit autosaved (version bumped)', 'Second edit line.' in full2['content'] and full2['version'] > full['version'], full2['version'])
 
-        # attachment into the note → a real Drive file under /Attachments/<note title>/
-        ATT = '/Attachments/Roost Markdown Test'
-        ATT_URL = '/api/drive/file/Attachments/Roost%20Markdown%20Test'
+        # attachment into the note → a real Drive file in the one /Attachments folder
+        ATT = '/Attachments'
+        ATT_URL = '/api/drive/file/Attachments'
         pg.set_input_files('.attach-btn input[type=file]', '/tmp/roost-pic.png')
         pg.wait_for_timeout(1500)
         cm_text = pg.inner_text('.cm-content')
@@ -102,7 +102,7 @@ with sync_playwright() as p:
         img_ok = J(f"(async()=>{{const i=document.querySelector('{prev} img'); if(!i) return 'no img'; await new Promise(r=>setTimeout(r,800)); return i.complete && i.naturalWidth>0 ? 'loaded' : 'broken '+i.src}})()")
         ok('attachment served from the Drive URL and shown in preview', img_ok == 'loaded', img_ok)
         lst = J(f"fetch('/api/drive/list?path='+encodeURIComponent('{ATT}')).then(r=>r.json())")
-        ok('attachment is a Drive node in /Attachments/<note>/', [i['name'] for i in lst.get('items', [])] == ['roost-pic.png'], lst)
+        ok('attachment is a Drive node in /Attachments (no subfolder)', 'roost-pic.png' in [i['name'] for i in lst.get('items', [])] and all(i['type'] == 'file' for i in lst.get('items', [])), lst)
         # same name again → file-manager style suffix
         pg.set_input_files('.attach-btn input[type=file]', '/tmp/roost-pic.png')
         pg.wait_for_timeout(1500)
@@ -137,8 +137,7 @@ with sync_playwright() as p:
         # picker inserts images with image syntax
         pg.click('.insert-drive-btn'); pg.wait_for_selector('.drive-picker', timeout=5000)
         pg.click('.drive-picker .crumb[data-crumb="/"]'); pg.wait_for_selector('.drive-picker-row[data-path="/Attachments"]', timeout=5000)
-        pg.click('.drive-picker-row[data-path="/Attachments"]'); pg.wait_for_selector(f'.drive-picker-row[data-path="{ATT}"]', timeout=5000)
-        pg.click(f'.drive-picker-row[data-path="{ATT}"]'); pg.wait_for_selector(f'.drive-picker-row[data-path="{ATT}/roost-pic.png"]', timeout=5000)
+        pg.click('.drive-picker-row[data-path="/Attachments"]'); pg.wait_for_selector(f'.drive-picker-row[data-path="{ATT}/roost-pic.png"]', timeout=5000)
         pg.click(f'.drive-picker-row[data-path="{ATT}/roost-pic.png"]'); pg.wait_for_timeout(800)
         n_img = J(f"[...document.querySelectorAll('{prev} img')].filter(i=>i.complete&&i.naturalWidth>0).length")
         ok('insert from Drive embeds an image (renders in preview)', n_img >= 3, n_img)
@@ -250,14 +249,13 @@ with sync_playwright() as p:
 
         # ── Attachments in the Drive ──────────────────────────
         pg.click('.dv-tile[data-path="/Attachments"]'); pg.wait_for_timeout(1000)
-        ok('drive: /Attachments has a folder per note', pg.query_selector(f'.dv-tile[data-path="{ATT}"]') is not None)
-        pg.click(f'.dv-tile[data-path="{ATT}"]'); pg.wait_for_timeout(1200)
+        ok('drive: /Attachments has no per-note subfolders', J("[...document.querySelectorAll('#dv-grid .dv-tile')].every(t=>t.dataset.path.split('/').length===3)"))
         names = J("[...document.querySelectorAll('#dv-grid .dv-tile')].map(t=>t.dataset.path.split('/').pop())")
         ok('drive: note attachments listed', set(['roost-pic.png', 'roost-pic (2).png', 'pasted.txt', 'dropped.md']) <= set(names), names)
         pg.screenshot(path=f'{SHOTS}/roost-attachments.png')
         # WebDAV PROPFIND lists them
         import base64, urllib.request
-        req = urllib.request.Request(BASE + '/dav/Attachments/Roost%20Markdown%20Test/', method='PROPFIND', headers={
+        req = urllib.request.Request(BASE + '/dav/Attachments/', method='PROPFIND', headers={
             'Depth': '1', 'Authorization': 'Basic ' + base64.b64encode(f'{USER}:{PASS}'.encode()).decode()})
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req) as resp:  # bypass any HTTP(S)_PROXY
             body = resp.read().decode()
@@ -296,7 +294,7 @@ with sync_playwright() as p:
         # passphrase share: images load after unlocking
         J(f"fetch('/api/shares',{{method:'POST',headers:{{'content-type':'application/json'}},body:JSON.stringify({{note_id:'{nid}',passphrase:'opensesame'}})}})")
         sh2 = [x for x in J("fetch('/api/shares').then(r=>r.json())")['shares'] if x['note_id'] == nid][0]
-        locked = sp.evaluate(f"fetch('/s/{sh2['slug']}/file/Attachments/Roost%20Markdown%20Test/roost-pic.png').then(r=>r.status)")
+        locked = sp.evaluate(f"fetch('/s/{sh2['slug']}/file/Attachments/roost-pic.png').then(r=>r.status)")
         ok('passphrase share: files locked before unlocking', locked == 401, locked)
         sp.goto(f"{BASE}/s/{sh2['slug']}"); sp.fill('input[name=passphrase]', 'opensesame'); sp.click('button[type=submit]'); sp.wait_for_timeout(1500)
         simg2 = sp.evaluate("[...document.querySelectorAll('.content img')].filter(i=>!i.src.includes('%282%29')).map(i=>i.complete&&i.naturalWidth>0)")
@@ -308,8 +306,8 @@ with sync_playwright() as p:
         tmp = J("fetch('/api/notes',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({title:'Throwaway'})}).then(r=>r.json())")['note']['id']
         J(f"(async()=>{{const f=new FormData(); f.append('file', new File(['x'],'keep.txt',{{type:'text/plain'}})); f.append('note_id','{tmp}'); return (await fetch('/api/files',{{method:'POST',body:f}})).status}})()")
         J(f"fetch('/api/notes/{tmp}',{{method:'DELETE'}})"); J(f"fetch('/api/notes/{tmp}?permanent=1',{{method:'DELETE'}})")
-        kept = J("fetch('/api/drive/list?path=/Attachments/Throwaway').then(r=>r.json())")
-        ok('deleting a note keeps its Drive files', [i['name'] for i in kept.get('items', [])] == ['keep.txt'], kept)
+        kept = J("fetch('/api/drive/list?path=/Attachments').then(r=>r.json())")
+        ok('deleting a note keeps its Drive files', 'keep.txt' in [i['name'] for i in kept.get('items', [])], kept)
         pg.click('#dv-breadcrumbs a[data-crumb="/"]'); pg.wait_for_timeout(800)
 
         # back to notes

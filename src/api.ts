@@ -99,7 +99,7 @@ async function request<T>(path: string, spec: RequestSpec = {}): Promise<T> {
 export const api = {
   /**
    * Upload a note attachment (multipart). Saved as a normal Drive file under
-   * /Attachments/<note title>/<name>; `url` is its stable /api/drive/file/… link.
+   * /Attachments/<name>; `url` is its stable /api/drive/file/… link.
    */
   uploadFile: async (file: File, noteId: string | null) => {
     const form = new FormData();
