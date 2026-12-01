@@ -108,9 +108,7 @@ roost/
 │   └── styles/
 │       └── global.css        # Dark glassmorphism theme
 ├── migrations/               # D1 schema
-│   ├── 0001_init.sql         # Core tables
-│   ├── 0002_d1_driver_compat.sql
-│   └── 0003_notetion_m9.sql  # Notetion M1-M9
+│   └── 0001_init.sql         # Whole schema in one file
 ├── wrangler.jsonc            # Worker config
 ├── package.json
 ├── tsconfig.json
