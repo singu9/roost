@@ -4,31 +4,20 @@
 
 import { Hono } from 'hono';
 import type { AppEnv } from '../lib/auth';
-import { basicAuthEnabled, checkBasicAuth, unauthorizedResponse } from '../lib/auth';
+import { checkBasicAuth, unauthorizedResponse, getAdminAccount } from '../lib/auth';
 import { Store, CHUNK_SIZE, CHUNKS_PER_PIECE, PIECE_MAX, MAX_FILE_SIZE, StoreError } from '../lib/store';
 import { normPath, parentOf, baseName, joinPath, assertChildPath } from '../lib/util';
 
 export const davRoutes = new Hono<AppEnv>();
 
 // ── Middleware: Basic auth for WebDAV ───────────────────────────────────────
+// Always required, with the same username/password as the web login.
+// OPTIONS stays open so browser CORS preflights and client discovery work.
 davRoutes.use('*', async (c, next) => {
-  const env = c.env;
-  if (basicAuthEnabled(env)) {
-    const ok = await checkBasicAuth(c.req.raw, env);
-    if (!ok) return unauthorizedResponse();
-  }
-  await next();
-});
-
-// Set account from basic auth if available (for single-user mode)
-// Use the actual admin account so WebDAV files and web UI files live in the same drive
-// This middleware only looks up the account - does NOT re-hash the password
-davRoutes.use('*', async (c, next) => {
-  if (basicAuthEnabled(c.env)) {
-    const { getAdminAccount } = await import('../lib/auth');
-    const adminAccount = await getAdminAccount(c.env.DB, c.env);
-    c.set('account', adminAccount);
-  }
+  if (c.req.method === 'OPTIONS') return next();
+  if (!(await checkBasicAuth(c.req.raw, c.env))) return unauthorizedResponse();
+  // Same account as the web UI, so both see one drive. Lookup only, no hashing.
+  c.set('account', await getAdminAccount(c.env.DB, c.env));
   await next();
 });
 
@@ -100,7 +89,7 @@ function davHandler(method: string, path: string, handler: (c: any) => Promise<R
 
 // ── PROPFIND ────────────────────────────────────────────────────────────────
 davHandler('PROPFIND', '/*', async (c) => {
-  const store = new Store(c.env.DB, c.get('account')?.id || 'dav');
+  const store = new Store(c.env.DB, c.get('account')!.id);
   // Strip /dav prefix from path
   const rawPath = c.req.path;
   const path = normPath(rawPath.replace(/^\/dav/, '') || '/');
@@ -131,7 +120,7 @@ davHandler('PROPFIND', '/*', async (c) => {
 
 // ── GET ───────────────────────────────────────────────────────────────────
 davHandler('GET', '/*', async (c) => {
-  const store = new Store(c.env.DB, c.get('account')?.id || 'dav');
+  const store = new Store(c.env.DB, c.get('account')!.id);
   const path = normPath(c.req.path.replace(/^\/dav/, '') || '/');
   try {
     const { node, bytes } = await store.readFile(path);
@@ -154,7 +143,7 @@ davHandler('GET', '/*', async (c) => {
 
 // ── HEAD ────────────────────────────────────────────────────────────────────
 davHandler('HEAD', '/*', async (c) => {
-  const store = new Store(c.env.DB, c.get('account')?.id || 'dav');
+  const store = new Store(c.env.DB, c.get('account')!.id);
   const path = normPath(c.req.path.replace(/^\/dav/, '') || '/');
   try {
     const node = await store.getNode(path);
@@ -176,7 +165,7 @@ davHandler('HEAD', '/*', async (c) => {
 // ── PUT (upload) — chunked via upload-init/upload-piece/upload-finish ───────
 // For WebDAV clients that send full file in one PUT, we stream to chunks
 davHandler('PUT', '/*', async (c) => {
-  const store = new Store(c.env.DB, c.get('account')?.id || 'dav');
+  const store = new Store(c.env.DB, c.get('account')!.id);
   const path = normPath(c.req.path.replace(/^\/dav/, '') || '/');
   if (path === '/') return davError(405, 'Cannot write to root');
 
@@ -221,7 +210,7 @@ davHandler('PUT', '/*', async (c) => {
 
 // ── MKCOL (create folder) ───────────────────────────────────────────────────
 davHandler('MKCOL', '/*', async (c) => {
-  const store = new Store(c.env.DB, c.get('account')?.id || 'dav');
+  const store = new Store(c.env.DB, c.get('account')!.id);
   const path = normPath(c.req.path.replace(/^\/dav/, '') || '/');
   if (path === '/') return davError(405, 'Cannot create root');
   try {
@@ -235,7 +224,7 @@ davHandler('MKCOL', '/*', async (c) => {
 
 // ── DELETE ──────────────────────────────────────────────────────────────────
 davHandler('DELETE', '/*', async (c) => {
-  const store = new Store(c.env.DB, c.get('account')?.id || 'dav');
+  const store = new Store(c.env.DB, c.get('account')!.id);
   const path = normPath(c.req.path.replace(/^\/dav/, '') || '/');
   if (path === '/') return davError(405, 'Cannot delete root');
   try {
@@ -249,7 +238,7 @@ davHandler('DELETE', '/*', async (c) => {
 
 // ── MOVE ────────────────────────────────────────────────────────────────────
 davHandler('MOVE', '/*', async (c) => {
-  const store = new Store(c.env.DB, c.get('account')?.id || 'dav');
+  const store = new Store(c.env.DB, c.get('account')!.id);
   const fromPath = normPath(c.req.path.replace(/^\/dav/, '') || '/');
   const destHeader = c.req.header('Destination');
   const overwrite = c.req.header('Overwrite') !== 'F';
@@ -283,7 +272,7 @@ davHandler('MOVE', '/*', async (c) => {
 
 // ── COPY ────────────────────────────────────────────────────────────────────
 davHandler('COPY', '/*', async (c) => {
-  const store = new Store(c.env.DB, c.get('account')?.id || 'dav');
+  const store = new Store(c.env.DB, c.get('account')!.id);
   const fromPath = normPath(c.req.path.replace(/^\/dav/, '') || '/');
   const destHeader = c.req.header('Destination');
   const overwrite = c.req.header('Overwrite') !== 'F';

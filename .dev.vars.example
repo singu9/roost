@@ -2,15 +2,9 @@
 # Run: npx wrangler d1 create roost-db
 # Then copy the database_id to wrangler.jsonc
 
-# Admin credentials (session auth for web UI)
+# Login for both the web UI and WebDAV (/dav)
 ADMIN_USERNAME=admin
 ADMIN_PASSWORD=notetion-local-dev
-
-# Optional: HTTP Basic auth for WebDAV (/dav/*)
-# If set, WebDAV clients must use these credentials
-# Leave empty to allow unauthenticated WebDAV access (public drive)
-AUTH_USER=
-AUTH_PASSWORD=
 
 # CORS for browser-based WebDAV clients
 DAV_CORS_ORIGINS=*

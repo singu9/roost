@@ -28,8 +28,6 @@ export interface Env {
   DB: D1Database;
   ADMIN_USERNAME: string;
   ADMIN_PASSWORD: string;
-  AUTH_USER?: string;
-  AUTH_PASSWORD?: string;
   BACKUP_ENCRYPTION_KEY?: string;
   ENABLE_MCP_OAUTH?: string;
   APP_VERSION?: string;
@@ -110,9 +108,9 @@ function timingSafeEqual(a: string, b: string): boolean {
 }
 
 // ── Basic Auth (for WebDAV) ────────────────────────────────────────────────
-export function basicAuthEnabled(env: Env): boolean {
-  return Boolean(env.AUTH_USER && env.AUTH_PASSWORD);
-}
+// WebDAV uses the same credentials as the web login (ADMIN_USERNAME /
+// ADMIN_PASSWORD). It compares against the env values directly with a cheap
+// constant-time SHA-256 check, so no PBKDF2 runs on each DAV request.
 
 export async function checkBasicAuth(request: Request, env: Env): Promise<boolean> {
   const header = request.headers.get('Authorization') || '';
@@ -128,7 +126,8 @@ export async function checkBasicAuth(request: Request, env: Env): Promise<boolea
   const user = decoded.slice(0, i);
   const pass = decoded.slice(i + 1);
   const [hu, hp] = await Promise.all([sha256hex(user), sha256hex(pass)]);
-  const [eu, ep] = await Promise.all([sha256hex(env.AUTH_USER!), sha256hex(env.AUTH_PASSWORD!)]);
+  if (!env.ADMIN_USERNAME || !env.ADMIN_PASSWORD) return false;
+  const [eu, ep] = await Promise.all([sha256hex(env.ADMIN_USERNAME), sha256hex(env.ADMIN_PASSWORD)]);
   return timingSafeEqual(hu, eu) && timingSafeEqual(hp, ep);
 }
 

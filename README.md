@@ -73,7 +73,7 @@ npm run deploy
 | **rclone** | `rclone config` → type `webdav`, vendor `other` |
 | **Cyberduck** | New Connection → WebDAV (HTTPS) |
 
-Set `AUTH_USER` and `AUTH_PASSWORD` secrets for Basic auth, or leave unset for public drive.
+WebDAV always requires a login: use the same `ADMIN_USERNAME` / `ADMIN_PASSWORD` as the web UI.
 
 ## Project Structure
 
@@ -160,10 +160,8 @@ npm run db:reset:local     # Wipe local D1 and re-migrate
 
 | Variable | Required | Description |
 |----------|----------|-------------|
-| `ADMIN_USERNAME` | No | Default: `admin` |
-| `ADMIN_PASSWORD` | Yes | Set via `wrangler secret put` |
-| `AUTH_USER` | No | WebDAV Basic auth username |
-| `AUTH_PASSWORD` | No | WebDAV Basic auth password |
+| `ADMIN_USERNAME` | No | Login for the web UI and WebDAV. Default: `admin` |
+| `ADMIN_PASSWORD` | Yes | Password for the web UI and WebDAV. Set via `wrangler secret put` |
 | `DAV_CORS_ORIGINS` | No | CORS for browser WebDAV (default: `*`) |
 | `MAX_FILE_SIZE` | No | Upload limit in bytes (default: 50MB) |
 | `BACKUP_ENCRYPTION_KEY` | No | For off-site backups (Notetion feature) |
