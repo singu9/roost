@@ -21,14 +21,14 @@
       // Notes, login, settings
       "binding": "DB",
       "database_name": "roost-notes",
-      "database_id": "REPLACE_WITH_NOTES_DATABASE_ID",
+      "database_id": "eabf1772-e456-405b-b7a5-2cd33f560e22",
       "migrations_dir": "migrations/notes"
     },
     {
       // File drive (nodes + chunks)
       "binding": "FILES_DB",
       "database_name": "roost-files",
-      "database_id": "REPLACE_WITH_FILES_DATABASE_ID",
+      "database_id": "f5abc3b0-3192-4e13-ab8a-4f7fa466cf86",
       "migrations_dir": "migrations/files"
     }
   ],
