@@ -64,6 +64,31 @@ npx wrangler secret put BACKUP_ENCRYPTION_KEY  # optional
 npm run deploy
 ```
 
+## Databases
+
+Roost uses two D1 databases, each with one SQL file:
+
+| Database | Binding | SQL file | Contents |
+|---|---|---|---|
+| `roost-notes` | `DB` | `migrations/notes/0001_init.sql` | Login, sessions, settings, note folders, notes, versions, tags, full-text search, shares, OAuth, backups |
+| `roost-files` | `FILES_DB` | `migrations/files/0001_init.sql` | Drive: `nodes` (every file and folder, keyed by path; `/` is implicit) and `chunks` (file bytes, 512 KiB per row) |
+
+```bash
+# Create (once), then paste each database_id into wrangler.jsonc
+npx wrangler d1 create roost-notes
+npx wrangler d1 create roost-files
+
+# Apply the schema locally
+npx wrangler d1 migrations apply roost-notes --local
+npx wrangler d1 migrations apply roost-files --local
+
+# Apply the schema to Cloudflare
+npx wrangler d1 migrations apply roost-notes --remote
+npx wrangler d1 migrations apply roost-files --remote
+```
+
+The two databases are independent: there are no foreign keys between them. A database created from older Roost migrations (the single `roost-db`) must be recreated, since D1 tracks migrations by file name.
+
 ## WebDAV Connection
 
 **Mount URL:** `https://<your-worker>.workers.dev/dav/`

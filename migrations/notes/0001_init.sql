@@ -1,11 +1,3 @@
--- roost-notes schema (binding DB)
--- Login, sessions, settings, notes and everything around them.
--- Drive files live in the separate roost-files database (migrations/files).
--- Apply with:
---   npx wrangler d1 migrations apply roost-notes --local    (dev)
---   npx wrangler d1 migrations apply roost-notes --remote   (production)
-
--- accounts
 CREATE TABLE accounts (
   id TEXT PRIMARY KEY,
   username TEXT NOT NULL UNIQUE,
@@ -14,7 +6,6 @@ CREATE TABLE accounts (
   last_login_at INTEGER
 );
 
--- sessions
 CREATE TABLE sessions (
   id TEXT PRIMARY KEY,
   token_hash TEXT NOT NULL UNIQUE,
@@ -26,13 +17,12 @@ CREATE TABLE sessions (
 CREATE INDEX idx_sessions_account ON sessions(account_id);
 CREATE INDEX idx_sessions_expires ON sessions(expires_at);
 
--- folders
 CREATE TABLE folders (
   id TEXT PRIMARY KEY,
   account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   parent_id TEXT REFERENCES folders(id) ON DELETE SET NULL,
   name TEXT NOT NULL,
-  path TEXT NOT NULL,              -- full path from root, e.g. "/notes/projects"
+  path TEXT NOT NULL,
   sort_order REAL NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
@@ -40,7 +30,6 @@ CREATE TABLE folders (
 CREATE UNIQUE INDEX idx_folders_account_path ON folders(account_id, path);
 CREATE INDEX idx_folders_account_parent ON folders(account_id, parent_id, sort_order);
 
--- notes
 CREATE TABLE notes (
   id TEXT PRIMARY KEY,
   account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -59,7 +48,6 @@ CREATE TABLE notes (
 CREATE INDEX idx_notes_account ON notes(account_id, deleted_at, updated_at DESC);
 CREATE INDEX idx_notes_folder ON notes(account_id, folder_id);
 
--- note_versions
 CREATE TABLE note_versions (
   id TEXT PRIMARY KEY,
   note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
@@ -72,7 +60,6 @@ CREATE TABLE note_versions (
 );
 CREATE INDEX idx_note_versions_note ON note_versions(note_id, version DESC);
 
--- tags
 CREATE TABLE tags (
   id TEXT PRIMARY KEY,
   account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -81,7 +68,6 @@ CREATE TABLE tags (
   UNIQUE (account_id, name)
 );
 
--- note_tags
 CREATE TABLE note_tags (
   note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
   tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
@@ -89,7 +75,6 @@ CREATE TABLE note_tags (
 );
 CREATE INDEX idx_note_tags_tag ON note_tags(tag_id);
 
--- settings
 CREATE TABLE settings (
   account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   key TEXT NOT NULL,
@@ -98,22 +83,20 @@ CREATE TABLE settings (
   PRIMARY KEY (account_id, key)
 );
 
--- files
 CREATE TABLE files (
   id TEXT PRIMARY KEY,
   account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   note_id TEXT REFERENCES notes(id) ON DELETE SET NULL,
-  node_id INTEGER,  -- id of the drive file in roost-files, if linked (no FK: other database)
+  node_id INTEGER,
   name TEXT NOT NULL,
   mime_type TEXT NOT NULL,
   size INTEGER NOT NULL,
-  kind TEXT NOT NULL DEFAULT 'attachment',  -- 'attachment' | 'inline'
+  kind TEXT NOT NULL DEFAULT 'attachment',
   created_at INTEGER NOT NULL
 );
 CREATE INDEX idx_files_account ON files(account_id, created_at DESC);
 CREATE INDEX idx_files_note ON files(note_id);
 
--- notes_fts
 CREATE VIRTUAL TABLE notes_fts USING fts5(
   title,
   content,
@@ -122,13 +105,12 @@ CREATE VIRTUAL TABLE notes_fts USING fts5(
   tokenize='unicode61'
 );
 
--- embeddings
 CREATE TABLE embeddings (
   id TEXT PRIMARY KEY,
   account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
   model TEXT NOT NULL,
-  vector BLOB NOT NULL,  -- serialized Float32Array
+  vector BLOB NOT NULL,
   dimensions INTEGER NOT NULL,
   created_at INTEGER NOT NULL,
   UNIQUE (account_id, note_id, model)
@@ -136,54 +118,50 @@ CREATE TABLE embeddings (
 CREATE INDEX idx_embeddings_account ON embeddings(account_id);
 CREATE INDEX idx_embeddings_note ON embeddings(note_id);
 
--- wiki_links
 CREATE TABLE wiki_links (
   id TEXT PRIMARY KEY,
   source_note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
   target_note_id TEXT REFERENCES notes(id) ON DELETE SET NULL,
-  link_type TEXT NOT NULL DEFAULT 'wiki',  -- 'wiki' | 'markdown'
+  link_type TEXT NOT NULL DEFAULT 'wiki',
   created_at INTEGER NOT NULL
 );
 CREATE INDEX idx_wiki_links_source ON wiki_links(source_note_id);
 CREATE INDEX idx_wiki_links_target ON wiki_links(target_note_id);
 
--- shares
 CREATE TABLE shares (
   id TEXT PRIMARY KEY,
   account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
   slug TEXT NOT NULL UNIQUE,
-  password_hash TEXT,  -- optional, SHA-256
+  password_hash TEXT,
   allow_indexing INTEGER NOT NULL DEFAULT 0,
-  expires_at INTEGER,  -- null = never
+  expires_at INTEGER,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
 CREATE INDEX idx_shares_account ON shares(account_id);
 CREATE INDEX idx_shares_slug ON shares(slug);
 
--- api_keys
 CREATE TABLE api_keys (
   id TEXT PRIMARY KEY,
   account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
-  key_hash TEXT NOT NULL UNIQUE,  -- SHA-256 of raw key
-  prefix TEXT NOT NULL,  -- first 8 chars for display
-  scopes TEXT NOT NULL DEFAULT 'read,write',  -- comma-separated
+  key_hash TEXT NOT NULL UNIQUE,
+  prefix TEXT NOT NULL,
+  scopes TEXT NOT NULL DEFAULT 'read,write',
   last_used_at INTEGER,
   expires_at INTEGER,
   created_at INTEGER NOT NULL
 );
 CREATE INDEX idx_api_keys_account ON api_keys(account_id);
 
--- oauth_clients
 CREATE TABLE oauth_clients (
   id TEXT PRIMARY KEY,
   account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   client_id TEXT NOT NULL UNIQUE,
-  client_secret_hash TEXT NOT NULL,  -- SHA-256
+  client_secret_hash TEXT NOT NULL,
   name TEXT NOT NULL,
-  redirect_uris TEXT NOT NULL,  -- JSON array
+  redirect_uris TEXT NOT NULL,
   scopes TEXT NOT NULL DEFAULT 'read,write',
   grant_types TEXT NOT NULL DEFAULT 'authorization_code,refresh_token',
   response_types TEXT NOT NULL DEFAULT 'code',
@@ -193,10 +171,9 @@ CREATE TABLE oauth_clients (
 );
 CREATE INDEX idx_oauth_clients_account ON oauth_clients(account_id);
 
--- oauth_auth_codes
 CREATE TABLE oauth_auth_codes (
   id TEXT PRIMARY KEY,
-  code_hash TEXT NOT NULL UNIQUE,  -- SHA-256
+  code_hash TEXT NOT NULL UNIQUE,
   client_id TEXT NOT NULL REFERENCES oauth_clients(client_id) ON DELETE CASCADE,
   account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   redirect_uri TEXT NOT NULL,
@@ -209,11 +186,10 @@ CREATE TABLE oauth_auth_codes (
 CREATE INDEX idx_oauth_auth_codes_client ON oauth_auth_codes(client_id);
 CREATE INDEX idx_oauth_auth_codes_expires ON oauth_auth_codes(expires_at);
 
--- oauth_tokens
 CREATE TABLE oauth_tokens (
   id TEXT PRIMARY KEY,
-  access_token_hash TEXT NOT NULL UNIQUE,  -- SHA-256
-  refresh_token_hash TEXT UNIQUE,  -- SHA-256
+  access_token_hash TEXT NOT NULL UNIQUE,
+  refresh_token_hash TEXT UNIQUE,
   client_id TEXT NOT NULL REFERENCES oauth_clients(client_id) ON DELETE CASCADE,
   account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   scopes TEXT NOT NULL,
@@ -225,38 +201,35 @@ CREATE INDEX idx_oauth_tokens_client ON oauth_tokens(client_id);
 CREATE INDEX idx_oauth_tokens_account ON oauth_tokens(account_id);
 CREATE INDEX idx_oauth_tokens_access_expires ON oauth_tokens(access_expires_at);
 
--- backup_configs
 CREATE TABLE backup_configs (
   id TEXT PRIMARY KEY,
   account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
-  type TEXT NOT NULL,  -- 'r2' | 's3' | 'gcs' | 'azure' | 'webdav'
-  config_encrypted TEXT NOT NULL,  -- AES-GCM encrypted JSON with BACKUP_ENCRYPTION_KEY
-  schedule_cron TEXT,  -- null = manual only
+  type TEXT NOT NULL,
+  config_encrypted TEXT NOT NULL,
+  schedule_cron TEXT,
   last_run_at INTEGER,
-  last_status TEXT,  -- 'success' | 'failed' | 'running'
+  last_status TEXT,
   last_error TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
 CREATE INDEX idx_backup_configs_account ON backup_configs(account_id);
 
--- backup_runs
 CREATE TABLE backup_runs (
   id TEXT PRIMARY KEY,
   config_id TEXT NOT NULL REFERENCES backup_configs(id) ON DELETE CASCADE,
   account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-  status TEXT NOT NULL,  -- 'running' | 'success' | 'failed'
+  status TEXT NOT NULL,
   started_at INTEGER NOT NULL,
   finished_at INTEGER,
   bytes_uploaded INTEGER DEFAULT 0,
   files_count INTEGER DEFAULT 0,
   error TEXT,
-  manifest_json TEXT  -- JSON of backed up files
+  manifest_json TEXT
 );
 CREATE INDEX idx_backup_runs_config ON backup_runs(config_id, started_at DESC);
 
--- cron_jobs
 CREATE TABLE cron_jobs (
   name TEXT PRIMARY KEY,
   last_run_at INTEGER,
@@ -264,7 +237,6 @@ CREATE TABLE cron_jobs (
   last_error TEXT
 );
 
--- sync_state
 CREATE TABLE sync_state (
   account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   key TEXT NOT NULL,
@@ -273,7 +245,6 @@ CREATE TABLE sync_state (
   PRIMARY KEY (account_id, key)
 );
 
--- recents
 CREATE TABLE recents (
   account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
@@ -282,7 +253,6 @@ CREATE TABLE recents (
 );
 CREATE INDEX idx_recents_account ON recents(account_id, accessed_at DESC);
 
--- Full-text search sync
 CREATE TRIGGER notes_fts_insert
 AFTER INSERT ON notes
 BEGIN
