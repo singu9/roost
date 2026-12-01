@@ -39,6 +39,16 @@ export interface Folder {
   updated_at: number;
 }
 
+export interface DriveItem {
+  name: string;
+  path: string;
+  type: "folder" | "file";
+  size: number;
+  mime: string;
+  created_at: number;
+  updated_at: number;
+}
+
 export type SettingsMap = Record<string, string>;
 
 export class ApiError extends Error {
@@ -87,7 +97,10 @@ async function request<T>(path: string, spec: RequestSpec = {}): Promise<T> {
 }
 
 export const api = {
-  /** Upload a note attachment (multipart). Stored chunked in the roost-files D1 database. */
+  /**
+   * Upload a note attachment (multipart). Saved as a normal Drive file under
+   * /Attachments/<note title>/<name>; `url` is its stable /api/drive/file/… link.
+   */
   uploadFile: async (file: File, noteId: string | null) => {
     const form = new FormData();
     form.append("file", file);
@@ -95,8 +108,11 @@ export const api = {
     const res = await fetch("/api/files", { method: "POST", body: form, credentials: "same-origin" });
     const data = await res.json().catch(() => null);
     if (!res.ok) throw new ApiError(res.status, data);
-    return data as { file: { id: string; url: string; name: string; mime_type: string; size: number } };
+    return data as { file: { path: string; url: string; name: string; mime_type: string; size: number } };
   },
+  /** One Drive folder (for the "Insert from Drive" picker). */
+  driveList: (path: string) =>
+    request<{ path: string; items: DriveItem[] }>(`/api/drive/list?path=${encodeURIComponent(path)}`),
   health: () => request<{ ok: boolean; version: string }>("/api/health"),
 
   login: (username: string, password: string) =>

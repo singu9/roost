@@ -9,6 +9,10 @@ interface Props {
   typewriter?: boolean;
   /** External scroll target — jump the editor to this line (1-based). */
   jumpToLine?: number | null;
+  /** Files pasted or dropped into the editor. */
+  onFiles?: (files: File[], pos: number | null) => void;
+  /** Receives the editor handle after mount (null on unmount), e.g. to insert text at the cursor. */
+  onReady?: (handle: EditorHandle | null) => void;
 }
 
 /**
@@ -38,6 +42,8 @@ export function CodeMirrorEditor(props: Props) {
   const applyingExternalRef = useRef(false);
   const onChangeRef = useRef(props.onChange);
   onChangeRef.current = props.onChange;
+  const onFilesRef = useRef(props.onFiles);
+  onFilesRef.current = props.onFiles;
 
   useEffect(() => {
     if (!hostRef.current) return;
@@ -54,10 +60,13 @@ export function CodeMirrorEditor(props: Props) {
       readonly: props.readonly,
       focus: props.focus,
       typewriter: props.typewriter,
+      onFiles: (files, pos) => onFilesRef.current?.(files, pos),
     });
     handleRef.current = handle;
+    props.onReady?.(handle);
     lastExternalValueRef.current = props.value;
     return () => {
+      props.onReady?.(null);
       handle.destroy();
       handleRef.current = null;
     };

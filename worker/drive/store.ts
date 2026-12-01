@@ -77,9 +77,6 @@ export function assertChildPath(input: unknown): string {
   return path;
 }
 
-function escapeLike(s: string): string {
-  return s.replace(/[\\%_]/g, (c: string) => '\\' + c);
-}
 
 // ── Reads ───────────────────────────────────────────────────────────────────
 export async function getNode(db: D1Database, path: any) {
@@ -120,10 +117,13 @@ export async function getUsage(db: D1Database) {
 
 async function selectSubtree(db: D1Database, path: any) {
   path = normPath(path);
-  const like = escapeLike(path) + '/%';
+  // Prefix match with substr(), not LIKE: D1 rejects LIKE patterns over 50 bytes
+  // ("LIKE or GLOB pattern too complex"), which deep paths such as
+  // /Attachments/<note title>/<file> easily exceed.
+  const prefix = path + '/';
   const r: any = await db.prepare(
-    "SELECT * FROM nodes WHERE path = ? OR path LIKE ? ESCAPE '\\' ORDER BY path"
-  ).bind(path, like).all();
+    "SELECT * FROM nodes WHERE path = ?1 OR substr(path, 1, length(?2)) = ?2 ORDER BY path"
+  ).bind(path, prefix).all();
   return r.results as any[];
 }
 

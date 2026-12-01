@@ -92,14 +92,62 @@ with sync_playwright() as p:
         full2 = J(f"fetch('/api/notes/{nid}').then(r=>r.json())")['note']
         ok('edit autosaved (version bumped)', 'Second edit line.' in full2['content'] and full2['version'] > full['version'], full2['version'])
 
-        # attachment into the note
+        # attachment into the note → a real Drive file under /Attachments/<note title>/
+        ATT = '/Attachments/Roost Markdown Test'
+        ATT_URL = '/api/drive/file/Attachments/Roost%20Markdown%20Test'
         pg.set_input_files('.attach-btn input[type=file]', '/tmp/roost-pic.png')
         pg.wait_for_timeout(1500)
         cm_text = pg.inner_text('.cm-content')
-        ok('attachment link inserted into note', '](/api/files/' in cm_text, cm_text[-120:])
+        ok('attachment inserted as Drive image link', f'![roost-pic.png]({ATT_URL}/roost-pic.png)' in cm_text, cm_text[-160:])
         img_ok = J(f"(async()=>{{const i=document.querySelector('{prev} img'); if(!i) return 'no img'; await new Promise(r=>setTimeout(r,800)); return i.complete && i.naturalWidth>0 ? 'loaded' : 'broken '+i.src}})()")
-        ok('attachment served back and shown in preview', img_ok == 'loaded', img_ok)
-        pg.wait_for_timeout(3000)
+        ok('attachment served from the Drive URL and shown in preview', img_ok == 'loaded', img_ok)
+        lst = J(f"fetch('/api/drive/list?path='+encodeURIComponent('{ATT}')).then(r=>r.json())")
+        ok('attachment is a Drive node in /Attachments/<note>/', [i['name'] for i in lst.get('items', [])] == ['roost-pic.png'], lst)
+        # same name again → file-manager style suffix
+        pg.set_input_files('.attach-btn input[type=file]', '/tmp/roost-pic.png')
+        pg.wait_for_timeout(1500)
+        ok('name collision gets " (2)"', f'{ATT_URL}/roost-pic%20%282%29.png' in pg.inner_text('.cm-content'), pg.inner_text('.cm-content')[-160:])
+        # paste a file into the editor
+        pasted = J("""(async()=>{ const dt=new DataTransfer(); dt.items.add(new File(['pasted text'],'pasted.txt',{type:'text/plain'}));
+                     const ev=new ClipboardEvent('paste',{clipboardData:dt,bubbles:true,cancelable:true});
+                     document.querySelector('.cm-content').dispatchEvent(ev); await new Promise(r=>setTimeout(r,1500));
+                     return document.querySelector('.cm-content').innerText; })()""")
+        ok('paste a file into the editor uploads it to the Drive', f'[pasted.txt]({ATT_URL}/pasted.txt)' in pasted, pasted[-160:])
+        # drop a file onto the editor
+        dropped = J("""(async()=>{ const dt=new DataTransfer(); dt.items.add(new File(['dropped'],'dropped.md',{type:'text/markdown'}));
+                      const r=document.querySelector('.cm-content').getBoundingClientRect();
+                      const ev=new DragEvent('drop',{dataTransfer:dt,bubbles:true,cancelable:true,clientX:r.left+20,clientY:r.top+10});
+                      document.querySelector('.cm-content').dispatchEvent(ev); await new Promise(r=>setTimeout(r,1500));
+                      return document.querySelector('.cm-content').innerText; })()""")
+        ok('drop a file onto the editor uploads it to the Drive', f'[dropped.md]({ATT_URL}/dropped.md)' in dropped, dropped[:200])
+        ok('a drop never splits the line it lands on', dropped.startswith('# Title\n') or dropped.startswith('# Title\n\n'), dropped[:60])
+        # insert a link to an existing Drive file with the picker
+        J("""(async()=>{const f=new FormData(); f.append('file', new File(['%PDF-1.4'],'manual.pdf',{type:'application/pdf'}));
+              await fetch('/api/drive/mkdir',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({path:'/Library'})});
+              const i=await (await fetch('/api/drive/upload-init',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({path:'/Library/manual.pdf',size:8,mime:'application/pdf'})})).json();
+              await fetch('/api/drive/upload-piece?id='+i.id+'&seq=0',{method:'POST',body:new TextEncoder().encode('%PDF-1.4')});
+              await fetch('/api/drive/upload-finish',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:i.id,size:8})}); })()""")
+        pg.click('.cm-content'); pg.keyboard.press('Control+End')
+        pg.click('.insert-drive-btn'); pg.wait_for_selector('.drive-picker .drive-picker-row', timeout=5000)
+        ok('drive picker lists Drive root folders', pg.query_selector('.drive-picker-row[data-path="/Attachments"]') is not None and pg.query_selector('.drive-picker-row[data-path="/Library"]') is not None)
+        pg.click('.drive-picker-row[data-path="/Library"]'); pg.wait_for_selector('.drive-picker-row[data-path="/Library/manual.pdf"]', timeout=5000)
+        pg.click('.drive-picker-row[data-path="/Library/manual.pdf"]'); pg.wait_for_timeout(500)
+        ok('picker closes after choosing', pg.query_selector('.drive-picker') is None)
+        ok('insert from Drive adds a Markdown link', '[manual.pdf](/api/drive/file/Library/manual.pdf)' in pg.inner_text('.cm-content'), pg.inner_text('.cm-content')[-160:])
+        # picker inserts images with image syntax
+        pg.click('.insert-drive-btn'); pg.wait_for_selector('.drive-picker', timeout=5000)
+        pg.click('.drive-picker .crumb[data-crumb="/"]'); pg.wait_for_selector('.drive-picker-row[data-path="/Attachments"]', timeout=5000)
+        pg.click('.drive-picker-row[data-path="/Attachments"]'); pg.wait_for_selector(f'.drive-picker-row[data-path="{ATT}"]', timeout=5000)
+        pg.click(f'.drive-picker-row[data-path="{ATT}"]'); pg.wait_for_selector(f'.drive-picker-row[data-path="{ATT}/roost-pic.png"]', timeout=5000)
+        pg.click(f'.drive-picker-row[data-path="{ATT}/roost-pic.png"]'); pg.wait_for_timeout(800)
+        n_img = J(f"[...document.querySelectorAll('{prev} img')].filter(i=>i.complete&&i.naturalWidth>0).length")
+        ok('insert from Drive embeds an image (renders in preview)', n_img >= 3, n_img)
+        pg.wait_for_timeout(3500)
+        saved = J(f"fetch('/api/notes/{nid}').then(r=>r.json())")['note']['content']
+        ok('attachment links autosaved in the note', f'{ATT_URL}/roost-pic.png' in saved and '/api/drive/file/Library/manual.pdf' in saved)
+        ok('no legacy /api/files/<id> links', '/api/files/' not in saved)
+        legacy = J("fetch('/api/files/abc').then(r=>r.status)")
+        ok('legacy GET /api/files/:id removed', legacy == 404, legacy)
 
         # wiki link target note + backlinks
         r = J("fetch('/api/notes',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({title:'Wiki Target',content:'target body platypus'})}).then(r=>r.json())")
@@ -153,7 +201,7 @@ with sync_playwright() as p:
         # ── Drive ─────────────────────────────────────────────
         pg.click('.section-tabs .section-tab:nth-child(2)'); pg.wait_for_selector('.dv-app', timeout=5000); pg.wait_for_timeout(1200)
         ok('Drive tab opens the drive', pg.query_selector('.dv-sidebar #dv-btn-upload') is not None)
-        ok('drive shows empty state at root', pg.is_visible('#dv-empty'))
+        ok('drive root shows the Attachments folder', pg.query_selector('.dv-tile[data-path="/Attachments"]') is not None)
         ok('drive shows WebDAV URL', pg.text_content('#dv-dav-url').endswith('/dav/'), pg.text_content('#dv-dav-url'))
         # make a folder
         pg.click('#dv-btn-mkdir'); pg.wait_for_selector('.dv-modal input')
@@ -199,6 +247,71 @@ with sync_playwright() as p:
         # WebDAV sees the same files
         dav = J("fetch('/dav/',{method:'PROPFIND',headers:{Depth:'1'}}).then(r=>r.status)")
         ok('webdav from browser without Basic auth -> 401', dav == 401, dav)
+
+        # ── Attachments in the Drive ──────────────────────────
+        pg.click('.dv-tile[data-path="/Attachments"]'); pg.wait_for_timeout(1000)
+        ok('drive: /Attachments has a folder per note', pg.query_selector(f'.dv-tile[data-path="{ATT}"]') is not None)
+        pg.click(f'.dv-tile[data-path="{ATT}"]'); pg.wait_for_timeout(1200)
+        names = J("[...document.querySelectorAll('#dv-grid .dv-tile')].map(t=>t.dataset.path.split('/').pop())")
+        ok('drive: note attachments listed', set(['roost-pic.png', 'roost-pic (2).png', 'pasted.txt', 'dropped.md']) <= set(names), names)
+        pg.screenshot(path=f'{SHOTS}/roost-attachments.png')
+        # WebDAV PROPFIND lists them
+        import base64, urllib.request
+        req = urllib.request.Request(BASE + '/dav/Attachments/Roost%20Markdown%20Test/', method='PROPFIND', headers={
+            'Depth': '1', 'Authorization': 'Basic ' + base64.b64encode(f'{USER}:{PASS}'.encode()).decode()})
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req) as resp:  # bypass any HTTP(S)_PROXY
+            body = resp.read().decode()
+            ok('webdav PROPFIND lists the note attachments', resp.status == 207 and 'roost-pic.png' in body and 'pasted.txt' in body, resp.status)
+        # Insert into current note (Drive context menu)
+        pg.click(f'.dv-tile[data-path="{ATT}/pasted.txt"]', button='right'); pg.wait_for_selector('#dv-ctxmenu:not([hidden])')
+        ok('drive: context menu offers "Insert into current note"', pg.query_selector('#dv-ctxmenu button[data-act=insertnote]') is not None)
+        pg.click('#dv-ctxmenu button[data-act=insertnote]'); pg.wait_for_timeout(1500)
+        c1 = J(f"fetch('/api/notes/{nid}').then(r=>r.json())")['note']['content']
+        ok('drive: insert into current note appends the link', c1.count(f'{ATT_URL}/pasted.txt') == 2, c1[-120:])
+        # rename an attachment in the Drive → the note's link follows
+        pg.click(f'.dv-tile[data-path="{ATT}/dropped.md"]', button='right'); pg.wait_for_selector('#dv-ctxmenu:not([hidden])')
+        pg.click('#dv-ctxmenu button[data-act=rename]'); pg.wait_for_selector('.dv-modal input')
+        pg.fill('.dv-modal input', 'dropped renamed.md'); pg.click('.dv-modal .actions .btn.primary'); pg.wait_for_timeout(1500)
+        c2 = J(f"fetch('/api/notes/{nid}').then(r=>r.json())")['note']['content']
+        ok('drive: renaming an attachment rewrites the note link', f'{ATT_URL}/dropped%20renamed.md' in c2 and f'{ATT_URL}/dropped.md' not in c2, c2[:200])
+        # delete an attachment from the Drive
+        pg.click(f'.dv-tile[data-path="{ATT}/roost-pic (2).png"]', button='right'); pg.wait_for_selector('#dv-ctxmenu:not([hidden])')
+        pg.click('#dv-ctxmenu button[data-act=delete]'); pg.wait_for_selector('.dv-modal'); pg.click('.dv-modal .actions .btn.danger'); pg.wait_for_timeout(1200)
+        ok('drive: attachment can be deleted', pg.query_selector(f'.dv-tile[data-path="{ATT}/roost-pic (2).png"]') is None)
+        st = J(f"fetch('{ATT_URL}/roost-pic%20%282%29.png').then(r=>r.status)")
+        ok('deleted attachment is gone (404)', st == 404, st)
+
+        # ── Shared note keeps its Drive images ────────────────
+        sh = J(f"fetch('/api/shares',{{method:'POST',headers:{{'content-type':'application/json'}},body:JSON.stringify({{note_id:'{nid}'}})}}).then(r=>r.json())")['share']
+        sp = ctx.browser.new_context().new_page()  # no session cookie
+        sp.goto(f"{BASE}/s/{sh['slug']}"); sp.wait_for_timeout(1500)
+        simg = sp.evaluate("[...document.querySelectorAll('.content img')].map(i=>({src:i.getAttribute('src'),ok:i.complete&&i.naturalWidth>0}))")
+        ok('share page rewrites Drive images to /s/<slug>/file/', bool(simg) and all(i['src'].startswith(f"/s/{sh['slug']}/file/") for i in simg), simg)
+        live = [i for i in simg if '%282%29' not in i['src']]  # "roost-pic (2).png" was deleted from the Drive above
+        ok('share page images load without a session', bool(live) and all(i['ok'] for i in live), simg)
+        other = sp.evaluate(f"fetch('/s/{sh['slug']}/file/Docs/roost-up.txt').then(r=>r.status)")
+        ok('share file route refuses files the note does not link', other == 404, other)
+        nosess = sp.evaluate(f"fetch('{ATT_URL}/roost-pic.png').then(r=>r.status)")
+        ok('private Drive URL needs the session', nosess == 401, nosess)
+        # passphrase share: images load after unlocking
+        J(f"fetch('/api/shares',{{method:'POST',headers:{{'content-type':'application/json'}},body:JSON.stringify({{note_id:'{nid}',passphrase:'opensesame'}})}})")
+        sh2 = [x for x in J("fetch('/api/shares').then(r=>r.json())")['shares'] if x['note_id'] == nid][0]
+        locked = sp.evaluate(f"fetch('/s/{sh2['slug']}/file/Attachments/Roost%20Markdown%20Test/roost-pic.png').then(r=>r.status)")
+        ok('passphrase share: files locked before unlocking', locked == 401, locked)
+        sp.goto(f"{BASE}/s/{sh2['slug']}"); sp.fill('input[name=passphrase]', 'opensesame'); sp.click('button[type=submit]'); sp.wait_for_timeout(1500)
+        simg2 = sp.evaluate("[...document.querySelectorAll('.content img')].filter(i=>!i.src.includes('%282%29')).map(i=>i.complete&&i.naturalWidth>0)")
+        ok('passphrase share: images load after unlocking', bool(simg2) and all(simg2), simg2)
+        sp.screenshot(path=f'{SHOTS}/roost-share.png')
+        sp.context.close()
+
+        # deleting the note leaves its Drive files alone
+        tmp = J("fetch('/api/notes',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({title:'Throwaway'})}).then(r=>r.json())")['note']['id']
+        J(f"(async()=>{{const f=new FormData(); f.append('file', new File(['x'],'keep.txt',{{type:'text/plain'}})); f.append('note_id','{tmp}'); return (await fetch('/api/files',{{method:'POST',body:f}})).status}})()")
+        J(f"fetch('/api/notes/{tmp}',{{method:'DELETE'}})"); J(f"fetch('/api/notes/{tmp}?permanent=1',{{method:'DELETE'}})")
+        kept = J("fetch('/api/drive/list?path=/Attachments/Throwaway').then(r=>r.json())")
+        ok('deleting a note keeps its Drive files', [i['name'] for i in kept.get('items', [])] == ['keep.txt'], kept)
+        pg.click('#dv-breadcrumbs a[data-crumb="/"]'); pg.wait_for_timeout(800)
+
         # back to notes
         pg.click('.section-tabs .section-tab:nth-child(1)'); pg.wait_for_selector('.notelist', timeout=5000)
         ok('Notes tab returns to the notepad', pg.query_selector('.cm-content') is not None or pg.query_selector('.editor-pane') is not None)

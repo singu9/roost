@@ -4,7 +4,7 @@ import { authRoutes } from "./auth";
 import { notesRoutes } from "./notes";
 import { foldersRoutes } from "./folders";
 import { settingsRoutes } from "./settings";
-import { filesRoutes } from "./files";
+import { attachmentRoutes } from "./attachments";
 import { searchRoutes } from "./search";
 import { apiKeysRoutes } from "./api-keys";
 import { oauthRoutes, oauthAuthorizeRoutes, oauthTokenRoutes } from "./oauth";
@@ -60,7 +60,7 @@ app.route("/api/notes", notesRoutes);
 app.route("/api/folders", foldersRoutes);
 app.route("/api/tags", tagRoutes);
 app.route("/api/settings", settingsRoutes);
-app.route("/api/files", filesRoutes);
+app.route("/api/files", attachmentRoutes); // POST only: note attachments are saved as Drive files
 app.route("/api", searchRoutes);
 app.route("/api/api-keys", apiKeysRoutes);
 app.route("/api/oauth", oauthRoutes);

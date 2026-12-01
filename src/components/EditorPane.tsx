@@ -14,6 +14,9 @@ import { AutosaveController, type SaveState, type SavedNote } from "../autosave"
 import { signal } from "@preact/signals";
 import { isMobile, setMobileView } from "../layout";
 import { Icon } from "./Icon";
+import { DriveFilePicker } from "./DriveFilePicker";
+import type { EditorHandle } from "../editor";
+import { driveMarkdown } from "../../worker/drive/links";
 
 interface Props {
   pane: PaneState;
@@ -153,20 +156,44 @@ export function EditorPane(props: Props) {
     ctrlRef.current?.update(textRef.current.title, value);
   }
 
-  /** Upload a file as an attachment of this note (stored in roost-files) and append a Markdown link to it. */
+  /**
+   * Insert Markdown at the cursor (or `pos`) when the editor is showing, else append it to the note.
+   * Snippets go on their own line.
+   */
+  const editorRef = useRef<EditorHandle | null>(null);
+  function insertMarkdown(snippet: string, pos: number | null = null): void {
+    const ed = editorRef.current;
+    if (ed) {
+      const doc = ed.getValue();
+      // A drop lands on its line's end so it never splits a line (a heading, a list item …).
+      const at = pos === null ? ed.view.state.selection.main.from : ed.view.state.doc.lineAt(pos).to;
+      if (pos !== null) pos = at;
+      const before = at > 0 && doc[at - 1] !== "\n" ? "\n" : "";
+      const after = at < doc.length && doc[at] !== "\n" ? "\n" : "";
+      ed.insertText(before + snippet + after, pos);
+      return;
+    }
+    const cur = textRef.current.content;
+    onContentChange(cur + (cur && !cur.endsWith("\n") ? "\n\n" : cur ? "\n" : "") + snippet + "\n");
+  }
+
+  /**
+   * Upload files as attachments of this note. They become normal Drive files under
+   * /Attachments/<note title>/ and the note gets a Markdown link / image to each.
+   */
   const [attaching, setAttaching] = useState(false);
-  async function attachFiles(list: FileList | null): Promise<void> {
-    if (!list || !list.length || !noteId) return;
+  async function attachFiles(list: FileList | File[] | null, pos: number | null = null): Promise<void> {
+    const files = list ? Array.from(list) : [];
+    if (!files.length || !noteId || noteRef.current?.deleted_at !== null) return;
     setAttaching(true);
     try {
+      await ctrlRef.current?.flush(); // the Drive folder is named after the saved title
       const lines: string[] = [];
-      for (const file of Array.from(list)) {
+      for (const file of files) {
         const res = await api.uploadFile(file, noteId);
-        const label = res.file.name.replace(/[\[\]]/g, "");
-        lines.push(res.file.mime_type.startsWith("image/") ? `![${label}](${res.file.url})` : `[${label}](${res.file.url})`);
+        lines.push(driveMarkdown(res.file.path, res.file.mime_type));
       }
-      const cur = textRef.current.content;
-      onContentChange(cur + (cur && !cur.endsWith("\n") ? "\n\n" : cur ? "\n" : "") + lines.join("\n") + "\n");
+      insertMarkdown(lines.join("\n"), pos);
     } catch (err) {
       const maxed = err instanceof ApiError && err.status === 413;
       alert(maxed ? t("attachTooLarge") : t("attachFailed"));
@@ -174,6 +201,7 @@ export function EditorPane(props: Props) {
       setAttaching(false);
     }
   }
+  const [showDrivePicker, setShowDrivePicker] = useState(false);
 
   function reloadFromServer(): void {
     setReloadTick((v) => v + 1);
@@ -445,6 +473,14 @@ export function EditorPane(props: Props) {
                 }}
               />
             </label>
+            <button
+              class="btn ghost small icon-btn insert-drive-btn"
+              title={t("insertFromDrive")}
+              aria-label={t("insertFromDrive")}
+              onClick={() => setShowDrivePicker(true)}
+            >
+              <Icon name="drive" />
+            </button>
             <button class="btn ghost small icon-btn" title={t("share")} aria-label={t("share")} onClick={() => setShowShareManager(true)}>
               <Icon name="link" />
             </button>
@@ -508,6 +544,8 @@ export function EditorPane(props: Props) {
               readonly={inTrash}
               typewriter={props.typewriterMode}
               jumpToLine={jumpToLine.value}
+              onFiles={(files, pos) => void attachFiles(files, pos)}
+              onReady={(h) => (editorRef.current = h)}
             />
           </div>
         )}
@@ -559,6 +597,14 @@ export function EditorPane(props: Props) {
         }}
       />
       <ShareManager noteId={noteId} open={showShareManager} onClose={() => setShowShareManager(false)} />
+      <DriveFilePicker
+        open={showDrivePicker}
+        onClose={() => setShowDrivePicker(false)}
+        onPick={(item) => {
+          setShowDrivePicker(false);
+          insertMarkdown(driveMarkdown(item.path, item.mime));
+        }}
+      />
     </div>
   );
 }

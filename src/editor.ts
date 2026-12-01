@@ -61,6 +61,8 @@ export interface EditorOptions {
   focus?: boolean;
   /** Center the active line vertically (typewriter mode). */
   typewriter?: boolean;
+  /** Files pasted or dropped into the editor (pos = drop position, null = at the cursor). */
+  onFiles?: (files: File[], pos: number | null) => void;
 }
 
 /**
@@ -98,6 +100,22 @@ export function mountEditor(parent: HTMLElement, opts: EditorOptions) {
     ]),
     markdown({ base: markdownLanguage, codeLanguages: languages }),
     EditorView.lineWrapping,
+    EditorView.domEventHandlers({
+      paste(event) {
+        const files = Array.from(event.clipboardData?.files ?? []);
+        if (!files.length || !opts.onFiles || opts.readonly) return false;
+        event.preventDefault();
+        opts.onFiles(files, null);
+        return true;
+      },
+      drop(event, view) {
+        const files = Array.from(event.dataTransfer?.files ?? []);
+        if (!files.length || !opts.onFiles || opts.readonly) return false;
+        event.preventDefault();
+        opts.onFiles(files, view.posAtCoords({ x: event.clientX, y: event.clientY }));
+        return true;
+      },
+    }),
     EditorView.updateListener.of((update) => {
       if (update.docChanged && opts.onChange) opts.onChange(update.state.doc.toString());
     }),
@@ -133,6 +151,18 @@ export function mountEditor(parent: HTMLElement, opts: EditorOptions) {
       view.dispatch({
         changes: { from: 0, to: view.state.doc.length, insert: value },
       });
+    },
+    /** Insert text at `pos` (or replace the selection) and put the cursor after it. */
+    insertText: (text: string, pos: number | null = null) => {
+      const sel = view.state.selection.main;
+      const from = pos ?? sel.from;
+      const to = pos ?? sel.to;
+      view.dispatch({
+        changes: { from, to, insert: text },
+        selection: { anchor: from + text.length },
+        scrollIntoView: true,
+      });
+      view.focus();
     },
     scrollToLine: (line: number) => {
       const doc = view.state.doc;

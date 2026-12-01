@@ -22,6 +22,7 @@ import * as store from './store';
 import { adminCredentials, misconfiguredDetail } from '../auth';
 import { safeEqualSecret } from '../util';
 import { loginRetryAfter, recordLoginFailure } from '../ratelimit';
+import { relinkNotes } from '../attachments';
 
 const BASE = '/dav';
 
@@ -164,7 +165,7 @@ async function handleDelete(db, path) {
   return new Response(null, { status: 204 });
 }
 
-async function handleMoveCopy(request, db, path, isMove) {
+async function handleMoveCopy(request, db, path, isMove, env) {
   const dest = parseDestination(request);
   if (dest === 'EXTERNAL') return new Response('502 Destination must be on this server under /dav/', { status: 502 });
   if (!dest || dest === '/') return new Response('400 Bad Destination', { status: 400 });
@@ -185,8 +186,11 @@ async function handleMoveCopy(request, db, path, isMove) {
   // File → file replacement is done atomically inside moveNode/copyNode.
   if (destNode && (destNode.is_folder || srcNode.is_folder)) await store.deleteNode(db, dest);
 
-  if (isMove) await store.moveNode(db, path, dest);
-  else await store.copyNode(db, path, dest, { overwrite: true });
+  if (isMove) {
+    await store.moveNode(db, path, dest);
+    // Notes that link the moved file (or files inside a moved folder) follow it.
+    await relinkNotes(env, path, dest).catch((err) => console.error('relink failed', err));
+  } else await store.copyNode(db, path, dest, { overwrite: true });
   return new Response(null, { status: destNode ? 204 : 201 });
 }
 
@@ -366,10 +370,10 @@ async function handle({ request, env }) {
         return await handleDelete(db, path);
 
       case 'MOVE':
-        return await handleMoveCopy(request, db, path, true);
+        return await handleMoveCopy(request, db, path, true, env);
 
       case 'COPY':
-        return await handleMoveCopy(request, db, path, false);
+        return await handleMoveCopy(request, db, path, false, env);
 
       default:
         return new Response(`405 Method ${method} Not Allowed`, {

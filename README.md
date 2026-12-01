@@ -24,7 +24,8 @@ Everything lives in your own Cloudflare account: two D1 databases, two Durable O
 | Organise | Folders (drag notes onto folders), inline `#tags`, favorite / pin / archive, trash with 30-day purge |
 | Search | Command palette (Ctrl/Cmd+K), D1 FTS5 + CJK substring fallback, recents; optional semantic / hybrid search via Workers AI |
 | History | Version snapshot on every content change, restore from Version history; retention cron (50 per note) |
-| Attachments | Paperclip button in the editor toolbar uploads a file (≤ 5 MB) into the note and inserts a Markdown link / image; stored chunked in the `roost-files` D1 database |
+| Attachments | Paperclip button, paste or drag & drop into the editor uploads a file (≤ 5 MB) and inserts a Markdown image / link at the cursor. Attachments are **real Drive files** in `/Attachments/<note title>/` (see [Attachments are Drive files](#attachments-are-drive-files)) |
+| Insert from Drive | Drive button in the editor toolbar opens a small folder browser; picking a file inserts a link to it (image syntax for images). In the Drive, a file's right-click menu has **Insert into current note** |
 | Sharing & export | Public share links `/s/:slug` with optional passphrase and expiry; JSON / Markdown export |
 | Backups | Manual and scheduled (cron) backups to your own WebDAV or S3, credentials encrypted with `BACKUP_ENCRYPTION_KEY` |
 | MCP / API | API keys (`ink_…`), MCP server at `/mcp`, OAuth 2.1 + PKCE (off unless `ENABLE_MCP_OAUTH=true`) |
@@ -70,7 +71,7 @@ Secrets set in the dashboard survive deploys.
 | Binding | Resource | Contents |
 | --- | --- | --- |
 | `DB` | D1 `roost-notes` | Accounts, sessions, notes, folders, tags, settings, versions, FTS, wiki links, MCP / OAuth / API keys, AI vectors, shares, backups, login attempts |
-| `FILES_DB` | D1 `roost-files` | Drive `nodes` + `chunks`, note attachments `files` + `file_chunks` |
+| `FILES_DB` | D1 `roost-files` | Drive `nodes` + `chunks` (note attachments are ordinary Drive files here) |
 | `SYNC_HUB` | Durable Object (SQLite) | Live sync WebSocket hub |
 | `CREDENTIAL_VAULT` | Durable Object (SQLite) | Kept for the existing DO migration (backup credentials now live encrypted in D1) |
 | `AI` | Workers AI | Optional semantic search embeddings |
@@ -97,6 +98,10 @@ the full-text-search triggers in the notes file (`CREATE TRIGGER … BEGIN … E
 
 > Upgrading from an earlier Roost build? Its tables differ. Start from empty databases (create new ones, or drop the
 > old tables in the Console), then load the two files above.
+>
+> Coming from the build that kept note attachments in separate `files` / `file_chunks` tables? Those tables are no
+> longer used and old `/api/files/<id>` links no longer resolve. Re-attach those files (they then land in
+> `/Attachments/…`), and drop the old tables in the `roost-files` Console: `DROP TABLE file_chunks; DROP TABLE files;`
 
 **3. Import the repository** — Workers & Pages → *Create* → *Import a repository* → pick this repo, branch `main`.
 - Worker name: `roost` (must equal `"name"` in `wrangler.jsonc`)
@@ -126,9 +131,46 @@ Mount URL: `https://<your-worker>/dav/` — sign in with `ADMIN_USERNAME` / `ADM
 
 The Drive tab and WebDAV show the same files. Files over 50 MB are refused (the Worker assembles downloads in memory).
 
+## Attachments are Drive files
+
+There is one file store. A file attached to a note (paperclip, paste, drag & drop, or `POST /api/files`) is saved
+through the Drive store as a normal Drive file:
+
+```
+/Attachments/<note title>/<file name>        e.g. /Attachments/Trip plan/photo.png
+```
+
+- The folder name is the note title made safe for a file name (`/ \ : * ? " < > |` and control characters removed,
+  at most 120 characters, `Untitled` when empty). A name that already exists gets a file-manager suffix:
+  `photo.png`, `photo (2).png`, `photo (3).png` …
+- The file shows in the Drive tab and over WebDAV, and can be previewed, renamed, moved, copied and deleted there like
+  any other file.
+- The note gets a Markdown image (`![photo.png](…)`) or link (`[report.pdf](…)`) to the stable URL
+  `/api/drive/file/<path>`, each path segment percent-encoded, e.g.
+  `/api/drive/file/Attachments/Trip%20plan/photo.png`. It needs the normal session cookie, so it works in the editor
+  preview and anywhere you are signed in.
+- **Insert from Drive** (Drive button in the editor toolbar) links any existing Drive file the same way, including
+  big files uploaded with the Drive's chunked uploader (up to 50 MB). In the Drive, right-click a file →
+  **Insert into current note** appends the link to the note open in the active editor pane.
+- **Shared notes**: on a public share page `/s/<slug>`, links to `/api/drive/file/…` are rewritten to
+  `/s/<slug>/file/…`. That route serves only Drive files the shared note links to (anything else is 404), follows the
+  share's expiry and trash state, and for passphrase-protected shares requires the unlock cookie set when the
+  passphrase was entered. The rest of the Drive stays private.
+- **Deleting a note does not delete its Drive files.** You manage them in the Drive (delete the
+  `/Attachments/<note title>` folder when you no longer need it).
+- **Renaming or moving a file or folder** in the Drive tab or over WebDAV (`MOVE`) rewrites the links in every note
+  that pointed at the old path; each rewritten note gets a version snapshot and a normal version bump, so an editor
+  open on that note elsewhere reports a conflict and reloads. The link text (`![old name.png]`) is left as it was.
+  `COPY` does not change notes. A link to a file that was **deleted** stays in the note and shows as a broken
+  image / link. Files changed outside Roost's Worker (for example by editing the D1 tables directly) are not tracked.
+- Renaming a note does not rename its `/Attachments/<note title>` folder; new attachments then go to a folder with
+  the new title. Existing links keep working.
+- JSON export lists, per note, the Drive paths it links to (`drive_files`). File bytes are not inside the export or
+  the off-site note backups; back them up through WebDAV (for example with `rclone sync`).
+
 ## How storage works
 
-D1 is SQLite, so file bytes are stored as BLOB rows of 512 KiB (`chunks` for the Drive, `file_chunks` for note
+D1 is SQLite, so file bytes are stored as BLOB rows of 512 KiB in `chunks` (one storage for Drive files and note
 attachments), far below D1's per-value limit. Drive uploads arrive as 4 MB pieces (8 chunks each) so no request
 exceeds Cloudflare's limits; downloads re-assemble the chunks in order. Folders are explicit rows, so empty folders
 survive sync clients. Writes through WebDAV are staged and swapped in atomically.
@@ -164,13 +206,15 @@ ROOST_URL=http://localhost:4173 ROOST_USER=localdev ROOST_PASSWORD=local-dev-pas
 worker/            Hono Worker (from Notetion) + drive/ (from d1-driver)
   index.ts         routes: /api/*, /dav/*, /s/*, /mcp, /oauth, /sync, cron, queue consumer
   auth.ts          single-admin login from ADMIN_USERNAME / ADMIN_PASSWORD secrets
-  files.ts         note attachments, chunked into roost-files
+  attachments.ts   POST /api/files (note attachments saved as Drive files) + relinking notes after Drive moves
   drive/store.ts   d1-driver data layer (nodes + chunks)
-  drive/api.ts     /api/drive/* JSON API for the Drive UI
+  drive/links.ts   pure helpers: /api/drive/file URLs, collision names, link rewriting (unit-tested)
+  drive/api.ts     /api/drive/* JSON API for the Drive UI, incl. /api/drive/file/<path>
   drive/dav.ts     /dav/* WebDAV server
   do/              SyncHub, CredentialVault Durable Objects
 src/               Preact app (from Notetion)
   drive/           Drive section: d1-driver's UI (DriveView.tsx markup, drive.ts controller, drive.css)
+  components/DriveFilePicker.tsx   "Insert from Drive" folder browser in the editor
 migrations/notes/0001_init.sql   roost-notes schema
 migrations/files/0001_init.sql   roost-files schema
 ```

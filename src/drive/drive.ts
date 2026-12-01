@@ -10,6 +10,8 @@
  */
 import { dt } from "./strings";
 import { account } from "../store";
+import { appendToCurrentNote, currentNoteId } from "../note-insert";
+import { driveMarkdown } from "../../worker/drive/links";
 
 export function mountDrive(root) {
   const $ = (s, el = root) => el.querySelector(s);
@@ -276,6 +278,7 @@ export function mountDrive(root) {
   const CM_ACTIONS = [
     { id: 'open', label: 'open', icon: '<path d="M14 4h6v6M20 4l-9 9M10 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-4"/>' },
     { id: 'download', label: 'download', icon: '<path d="M12 4v11m0 0l-4-4m4 4l4-4M5 20h14"/>' },
+    { id: 'insertnote', label: 'insertIntoNote', icon: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6M12 12v6m-3-3h6"/>', when: (items) => items.length === 1 && items[0].type === 'file' && !!currentNoteId() },
     { id: 'copylink', label: 'copyLink', icon: '<path d="M10 14a4 4 0 0 0 6 .4l3-3a4 4 0 0 0-5.6-5.6l-1.5 1.5M14 10a4 4 0 0 0-6-.4l-3 3a4 4 0 0 0 5.6 5.6l1.5-1.5"/>' },
     '-',
     { id: 'rename', label: 'rename', icon: '<path d="M15 5l4 4L8 20H4v-4L15 5zM13 7l4 4"/>' },
@@ -287,7 +290,7 @@ export function mountDrive(root) {
 
   function openCtxMenu(x, y, items) {
     const menu = $('#dv-ctxmenu');
-    menu.innerHTML = CM_ACTIONS.map((a) =>
+    menu.innerHTML = CM_ACTIONS.filter((a) => a === '-' || !a.when || a.when(items)).map((a) =>
       a === '-' ? '<hr>' :
       `<button data-act="${a.id}" class="${a.destructive ? 'destructive' : ''}">
          <svg viewBox="0 0 24 24">${a.icon}</svg>${escHtml(dt(a.label))}</button>`).join('');
@@ -313,6 +316,12 @@ export function mountDrive(root) {
           break;
         case 'download':
           for (const it of items) if (it.type === 'file') downloadFile(it.path);
+          break;
+        case 'insertnote':
+          if (one && one.type === 'file') {
+            const title = await appendToCurrentNote(driveMarkdown(one.path, one.mime || ''));
+            toast(dt('insertedIntoNote', { title: title || '…' }), 'ok');
+          }
           break;
         case 'copylink':
           if (one && one.type === 'file') {

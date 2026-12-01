@@ -6,6 +6,8 @@
 //   GET    /api/drive/dirs                         → all folders (for move dialog)
 //   GET    /api/drive/usage                        → storage stats
 //   GET    /api/drive/download  ?path=             → file bytes
+//   GET    /api/drive/file/<path>                  → file bytes at a stable, Markdown-friendly URL
+//                                                    (what notes link to; see ./links.ts)
 //   POST   /api/drive/mkdir     {path}             → create folder
 //   POST   /api/drive/upload-init  {path,size,mime}→ begin chunked upload → {id}
 //   POST   /api/drive/upload-piece?id=&seq= (binary body) → store one chunk
@@ -19,6 +21,8 @@ import type { Context } from "hono";
 import type { AppEnv } from "../auth";
 import { requireAuth } from "../auth";
 import * as store from "./store";
+import { DRIVE_FILE_PREFIX, decodeDrivePath } from "./links";
+import { relinkNotes } from "../attachments";
 
 export const driveRoutes = new Hono<AppEnv>();
 driveRoutes.use("*", requireAuth);
@@ -82,26 +86,45 @@ driveRoutes.get("/usage", async (c) => {
   }
 });
 
+/**
+ * Response for a Drive file. SECURITY (from Notetion's attachment handler): never let uploaded
+ * HTML/SVG/XML/JS execute in the app origin, which also serves the signed-in notes UI.
+ */
+export function fileResponse(node: any, bytes: Uint8Array, cacheControl = "private, no-cache"): Response {
+  const fname = encodeURIComponent(node.name);
+  const mime = String(node.mime || "application/octet-stream");
+  const dangerous = /html|svg|xml|javascript/i.test(mime) || /\.(html?|svg|xml|js|mjs)$/i.test(node.name);
+  return new Response(bytes as Uint8Array<ArrayBuffer>, {
+    headers: {
+      "content-type": dangerous ? "application/octet-stream" : mime,
+      "content-length": String(bytes.byteLength),
+      "content-disposition": `${dangerous ? "attachment" : "inline"}; filename*=UTF-8''${fname}`,
+      "cache-control": cacheControl,
+      etag: `"${node.size}-${node.updated_at}"`,
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
 // GET also answers HEAD in Hono.
 driveRoutes.get("/download", async (c) => {
   try {
     const path = store.assertChildPath(c.req.query("path") || "");
     const { node, bytes } = await store.readFile(c.env.FILES_DB, path);
-    const fname = encodeURIComponent(node.name);
-    // SECURITY (from Notetion's attachment handler): never let uploaded HTML/SVG/XML/JS execute in the
-    // app origin, which also serves the signed-in notes UI.
-    const mime = String(node.mime || "application/octet-stream");
-    const dangerous = /html|svg|xml|javascript/i.test(mime) || /\.(html?|svg|xml|js|mjs)$/i.test(node.name);
-    return new Response(bytes as Uint8Array<ArrayBuffer>, {
-      headers: {
-        "content-type": dangerous ? "application/octet-stream" : mime,
-        "content-length": String(bytes.byteLength),
-        "content-disposition": `${dangerous ? "attachment" : "inline"}; filename*=UTF-8''${fname}`,
-        "cache-control": "private, no-cache",
-        etag: `"${node.size}-${node.updated_at}"`,
-        "x-content-type-options": "nosniff",
-      },
-    });
+    return fileResponse(node, bytes);
+  } catch (err) {
+    return fail(c, err);
+  }
+});
+
+// GET /api/drive/file/<encoded path> — the stable URL notes use for attachments and inserted Drive files.
+driveRoutes.get("/file/*", async (c) => {
+  try {
+    const tail = new URL(c.req.url).pathname.slice(DRIVE_FILE_PREFIX.length);
+    const path = decodeDrivePath(tail);
+    if (!path) return c.json({ error: "Bad path" }, 400);
+    const { node, bytes } = await store.readFile(c.env.FILES_DB, store.assertChildPath(path));
+    return fileResponse(node, bytes);
   } catch (err) {
     return fail(c, err);
   }
@@ -176,8 +199,15 @@ driveRoutes.post("/delete", async (c) => {
 driveRoutes.post("/move", async (c) => {
   try {
     const body = await readJson(c);
-    await store.moveNode(c.env.FILES_DB, body.from, body.to);
-    return c.json({ ok: true });
+    const from = store.assertChildPath(body.from);
+    const to = store.assertChildPath(body.to);
+    await store.moveNode(c.env.FILES_DB, from, to);
+    // Notes that link the moved file (or files inside a moved folder) follow it.
+    const relinked = await relinkNotes(c.env, from, to).catch((err) => {
+      console.error("relink failed", err);
+      return 0;
+    });
+    return c.json({ ok: true, relinked });
   } catch (err) {
     return fail(c, err);
   }

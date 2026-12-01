@@ -35,12 +35,16 @@ check "graph has the wiki edge" "$(echo "$G" | python3 -c "import sys,json;d=jso
 check "tags list has smoketag" "$(curl -s -b $CJ $B/api/tags | grep -q smoketag && echo yes)" yes
 check "settings PUT" "$(code -b $CJ -XPUT $B/api/settings -H "$J" -d '{"accent":"teal"}')" 200
 
-# Attachments (stored chunked in roost-files)
+# Attachments are Drive files (/Attachments/<note title>/<name>, stored chunked in roost-files)
 head -c 1200000 /dev/urandom > /tmp/att.bin
 ATT=$(curl -s -b $CJ -F "file=@/tmp/att.bin;type=application/octet-stream" -F "note_id=$A" $B/api/files)
-AID=$(echo "$ATT" | python3 -c 'import sys,json;print(json.load(sys.stdin)["file"]["id"])')
-curl -s -b $CJ $B/api/files/$AID -o /tmp/att.back
-check "attachment (1.2 MB, 3 chunks) round-trips" "$(cmp -s /tmp/att.bin /tmp/att.back && echo same)" same
+AURL=$(echo "$ATT" | python3 -c 'import sys,json;print(json.load(sys.stdin)["file"]["url"])')
+APATH=$(echo "$ATT" | python3 -c 'import sys,json;print(json.load(sys.stdin)["file"]["path"])')
+check "attachment saved under /Attachments/" "$(case "$APATH" in /Attachments/*/att.bin) echo yes;; *) echo "$APATH";; esac)" yes
+curl -s -b $CJ "$B$AURL" -o /tmp/att.back
+check "attachment (1.2 MB, 3 chunks) round-trips via its Drive URL" "$(cmp -s /tmp/att.bin /tmp/att.back && echo same)" same
+check "attachment visible in the Drive listing" "$(curl -s -b $CJ "$B/api/drive/list?path=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1].rsplit('/',1)[0]))" "$APATH")" | grep -q '"att.bin"' && echo yes)" yes
+check "legacy /api/files/:id is gone" "$(code -b $CJ $B/api/files/abc)" 404
 
 # Drive API
 check "drive list root" "$(code -b $CJ "$B/api/drive/list?path=/")" 200

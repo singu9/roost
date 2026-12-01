@@ -2634,3 +2634,81 @@ textarea {
 .preview-pane .token.deleted {
   color: var(--danger);
 }
+
+/* ============ insert from Drive picker ============ */
+.drive-picker {
+  max-width: 560px;
+}
+.drive-picker-crumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+  font-size: 14px;
+}
+.drive-picker-crumbs .crumb {
+  background: none;
+  border: none;
+  color: var(--text);
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  font: inherit;
+}
+.drive-picker-crumbs .crumb:hover {
+  background: var(--bg-hover);
+}
+.drive-picker-crumbs .crumb-sep {
+  color: var(--text-muted);
+}
+.drive-picker-list {
+  overflow-y: auto;
+  padding: 6px 8px;
+  min-height: 160px;
+}
+.drive-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  background: none;
+  border: none;
+  border-radius: 8px;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+.drive-picker-row:hover {
+  background: var(--bg-hover);
+}
+.drive-picker-row.folder svg {
+  color: var(--accent);
+}
+.drive-picker-row .name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.drive-picker-row .size,
+.drive-picker-empty,
+.drive-picker-hint {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.drive-picker-empty {
+  padding: 24px;
+  text-align: center;
+}
+.drive-picker-hint {
+  padding: 10px 16px;
+  border-top: 1px solid var(--border);
+}

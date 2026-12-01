@@ -3,6 +3,10 @@ import type { AppEnv } from "./auth";
 import { requireAuth } from "./auth";
 import { newId, now, randomTokenHex, sha256Hex } from "./util";
 import MarkdownIt from "markdown-it";
+import { getCookie, setCookie } from "hono/cookie";
+import * as store from "./drive/store";
+import { decodeDrivePath, linkedDrivePaths } from "./drive/links";
+import { fileResponse } from "./drive/api";
 
 // Safe server-side markdown renderer for public share pages (html:false → no raw HTML/XSS).
 const shareMd = new MarkdownIt({ html: false, linkify: true, breaks: false });
@@ -46,6 +50,20 @@ ${bodyHtml}
 </body>
 </html>`;
 }
+
+/**
+ * Shared notes keep their Drive images and file links: in the public page, `/api/drive/file/<path>`
+ * (session-only) becomes `/s/<slug>/file/<path>`, which serves ONLY files the shared note links to.
+ */
+function renderShareContent(slug: string, content: string): string {
+  return shareMd.render(content).replaceAll('"/api/drive/file/', `"/s/${encodeURIComponent(slug)}/file/`);
+}
+
+/** Proof that this browser unlocked a passphrase share (derived from the stored hash; never the passphrase). */
+async function unlockToken(shareId: string, passphraseHash: string): Promise<string> {
+  return sha256Hex(`roost-share-unlock:${shareId}:${passphraseHash}`);
+}
+const unlockCookie = (slug: string) => `roost_share_${slug}`;
 
 function wantsHtml(c: { req: { header: (n: string) => string | undefined } }): boolean {
   const accept = c.req.header("Accept") ?? "";
@@ -175,7 +193,7 @@ publicShareRoutes.get("/:slug", async (c) => {
     .catch(() => {});
 
   if (wantsHtml(c)) {
-    const bodyHtml = `<header><h1>${escapeHtml(share.title || "(untitled)")}</h1><div class="meta">Shared via Roost · updated ${new Date(share.updated_at).toISOString().slice(0, 10)}</div></header><div class="content">${shareMd.render(share.content)}</div>`;
+    const bodyHtml = `<header><h1>${escapeHtml(share.title || "(untitled)")}</h1><div class="meta">Shared via Roost · updated ${new Date(share.updated_at).toISOString().slice(0, 10)}</div></header><div class="content">${renderShareContent(slug, share.content)}</div>`;
     return c.html(renderSharePage(share.title, bodyHtml));
   }
 
@@ -236,8 +254,17 @@ publicShareRoutes.post("/:slug/verify", async (c) => {
     .run()
     .catch(() => {});
 
+  // Lets the unlocked page load the Drive files it links (images) from /s/<slug>/file/….
+  setCookie(c, unlockCookie(slug), await unlockToken(share.id, share.passphrase_hash), {
+    path: `/s/${slug}`,
+    httpOnly: true,
+    sameSite: "Lax",
+    secure: new URL(c.req.url).protocol === "https:",
+    maxAge: 12 * 60 * 60,
+  });
+
   if (wantsHtml(c)) {
-    const bodyHtml = `<header><h1>${escapeHtml(share.title || "(untitled)")}</h1><div class="meta">Shared via Roost · updated ${new Date(share.updated_at).toISOString().slice(0, 10)}</div></header><div class="content">${shareMd.render(share.content)}</div>`;
+    const bodyHtml = `<header><h1>${escapeHtml(share.title || "(untitled)")}</h1><div class="meta">Shared via Roost · updated ${new Date(share.updated_at).toISOString().slice(0, 10)}</div></header><div class="content">${renderShareContent(slug, share.content)}</div>`;
     return c.html(renderSharePage(share.title, bodyHtml));
   }
 
@@ -247,4 +274,37 @@ publicShareRoutes.post("/:slug/verify", async (c) => {
     created_at: share.created_at,
     updated_at: share.updated_at,
   });
+});
+
+/**
+ * GET /s/:slug/file/<path> — a Drive file linked from the shared note (public, no session).
+ * Only paths the shared note's Markdown links to are served; passphrase shares need the unlock cookie.
+ */
+publicShareRoutes.get("/:slug/file/*", async (c) => {
+  const slug = c.req.param("slug");
+  const share = await c.env.DB.prepare(
+    `SELECT s.id, s.passphrase_hash, s.expires_at, n.content, n.deleted_at
+       FROM shares s
+       JOIN notes n ON n.id = s.note_id
+      WHERE s.slug = ?1`,
+  )
+    .bind(slug)
+    .first<{ id: string; passphrase_hash: string | null; expires_at: number | null; content: string; deleted_at: number | null }>();
+  if (!share || share.deleted_at !== null) return c.json({ error: "not_found" }, 404);
+  if (share.expires_at && share.expires_at < now()) return c.json({ error: "expired" }, 410);
+  if (share.passphrase_hash) {
+    const got = getCookie(c, unlockCookie(slug));
+    if (!got || got !== (await unlockToken(share.id, share.passphrase_hash))) return c.json({ error: "passphrase_required" }, 401);
+  }
+  const prefix = `/s/${slug}/file`;
+  const pathname = new URL(c.req.url).pathname;
+  const path = pathname.startsWith(prefix) ? decodeDrivePath(pathname.slice(prefix.length)) : null;
+  if (!path || !linkedDrivePaths(share.content).includes(path)) return c.json({ error: "not_found" }, 404);
+  try {
+    const { node, bytes } = await store.readFile(c.env.FILES_DB, path);
+    return fileResponse(node, bytes, "private, no-cache");
+  } catch (err) {
+    if (err instanceof store.StoreError) return c.json({ error: "not_found" }, 404);
+    throw err;
+  }
 });

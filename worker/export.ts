@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { AppEnv } from "./auth";
 import { requireAuth } from "./auth";
 import { now } from "./util";
+import { linkedDrivePaths } from "./drive/links";
 
 export const exportRoutes = new Hono<AppEnv>();
 exportRoutes.use("*", requireAuth);
@@ -38,7 +39,9 @@ exportRoutes.post("/", async (c) => {
       version: "1.0",
       exported_at: now(),
       account: accountId,
-      notes,
+      // Attachments are Drive files: list the Drive paths each note links to (download them from the
+      // Drive or WebDAV; the bytes live in roost-files, not in this export).
+      notes: notes.map((n) => ({ ...n, drive_files: linkedDrivePaths(n.content) })),
     };
     return c.json(exportData);
   }
