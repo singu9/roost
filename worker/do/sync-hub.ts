@@ -1,70 +1,100 @@
-// ─────────────────────────────────────────────────────────────────────────────
-// sync-hub.ts — Durable Object for realtime sync (Notetion M3/M4)
-// ─────────────────────────────────────────────────────────────────────────────
+import { DurableObject } from "cloudflare:workers";
 
-import type { DurableObject } from '@cloudflare/workers-types';
+/**
+ * SyncHub — realtime change notifications between online clients.
+ *
+ * SQLite-backed Durable Object (declared via `new_sqlite_classes` in
+ * wrangler.jsonc migrations — required on the Workers Free plan).
+ *
+ * Uses the Hibernation API so idle hubs cost nothing (no duration billing
+ * when no WebSockets are connected).
+ *
+ * Protocol:
+ *  - Client connects: `GET /sync/:accountId`
+ *  - Server accepts WebSocket, tags it with accountId.
+ *  - When a note/folder changes, the Worker calls `syncHub.notify(accountId, event)`.
+ *  - SyncHub broadcasts the event to all connected WebSockets for that account.
+ *
+ * M3: WebSocket endpoints with the Hibernation API.
+ * M0: stub.
+ */
 
-export interface SyncMessage {
-  type: 'note_update' | 'folder_update' | 'settings_update' | 'cursor' | 'presence';
-  payload: any;
-  accountId: string;
-  clientId: string;
+interface SyncEvent {
+  type: "note" | "folder" | "file";
+  id: string;
+  action: "create" | "update" | "delete" | "restore";
   timestamp: number;
 }
 
-export class SyncHub implements DurableObject {
-  private sessions: Map<string, WebSocket> = new Map();
-  private accountId: string;
-
-  constructor(private state: DurableObjectState, private env: any) {
-    this.accountId = state.id.toString();
-  }
-
+export class SyncHub extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
-    const upgradeHeader = request.headers.get('Upgrade');
-    if (upgradeHeader !== 'websocket') {
-      return new Response('Expected WebSocket', { status: 400 });
+    const url = new URL(request.url);
+    const accountId = url.pathname.split("/").pop();
+
+    if (!accountId) {
+      return new Response(JSON.stringify({ error: "account_id_required" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
     }
 
-    const url = new URL(request.url);
-    const clientId = url.searchParams.get('clientId') || crypto.randomUUID();
-    const [client, server] = Object.values(new WebSocketPair());
+    // Upgrade to WebSocket.
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
 
-    this.sessions.set(clientId, server);
-    server.accept();
+    // Tag the WebSocket with the account ID for fan-out.
+    this.ctx.acceptWebSocket(server, [accountId]);
 
-    // Send welcome message
-    server.send(JSON.stringify({ type: 'welcome', clientId, accountId: this.accountId }));
-
-    server.addEventListener('message', (event) => {
-      try {
-        const msg: SyncMessage = JSON.parse(event.data);
-        this.broadcast(msg, clientId);
-      } catch (err) {
-        console.error('[SyncHub] Invalid message:', err);
-      }
+    server.addEventListener("message", (event) => {
+      // Client messages are ignored in M3 (server-push only).
+      console.log("[SyncHub] Client message:", event.data);
     });
 
-    server.addEventListener('close', () => {
-      this.sessions.delete(clientId);
-      this.broadcast({
-        type: 'presence',
-        payload: { clientId, online: false },
-        accountId: this.accountId,
-        clientId,
-        timestamp: Date.now(),
-      }, clientId);
+    server.addEventListener("close", () => {
+      console.log("[SyncHub] WebSocket closed");
     });
 
-    return new Response(null, { status: 101, webSocket: client });
+    return new Response(null, {
+      status: 101,
+      webSocket: client,
+    });
   }
 
-  private broadcast(msg: SyncMessage, excludeClientId?: string): void {
-    const data = JSON.stringify(msg);
-    for (const [id, ws] of this.sessions) {
-      if (id !== excludeClientId && ws.readyState === WebSocket.OPEN) {
-        ws.send(data);
+  /**
+   * Notify all connected clients for a given account.
+   * Called from the Worker when a note/folder/file changes.
+   */
+  async notify(accountId: string, event: SyncEvent): Promise<void> {
+    const message = JSON.stringify({ type: "sync", event });
+    const websockets = this.ctx.getWebSockets(accountId);
+
+    for (const ws of websockets) {
+      try {
+        ws.send(message);
+      } catch (err) {
+        console.error("[SyncHub] Failed to send to WebSocket:", err);
       }
     }
+  }
+
+  /**
+   * Handle WebSocket messages (for future bidirectional sync).
+   */
+  async webSocketMessage(_ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    console.log("[SyncHub] WebSocket message:", message);
+  }
+
+  /**
+   * Handle WebSocket close.
+   */
+  async webSocketClose(_ws: WebSocket, code: number, reason: string, _wasClean: boolean): Promise<void> {
+    console.log("[SyncHub] WebSocket closed:", code, reason);
+  }
+
+  /**
+   * Handle WebSocket error.
+   */
+  async webSocketError(_ws: WebSocket, error: unknown): Promise<void> {
+    console.error("[SyncHub] WebSocket error:", error);
   }
 }

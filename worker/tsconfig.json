@@ -1,18 +1,18 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "lib": ["ES2022"],
     "module": "ESNext",
     "moduleResolution": "bundler",
-    "strict": true,
-    "noEmit": true,
-    "resolveJsonModule": true,
-    "isolatedModules": true,
-    "allowImportingTsExtensions": true,
-    "verbatimModuleSyntax": true,
+    "lib": ["ES2022"],
+    "types": [],
     "skipLibCheck": true,
-    "types": ["@cloudflare/workers-types"]
+    "isolatedModules": true,
+    "moduleDetection": "force",
+    "noEmit": true,
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true
   },
-  "include": [".", "**/*.ts", "**/*.d.ts"],
-  "exclude": ["node_modules", "dist"]
+  "include": ["./**/*.ts", "../worker-configuration.d.ts"]
 }

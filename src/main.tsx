@@ -1,35 +1,32 @@
-// ─────────────────────────────────────────────────────────────────────────────
-// main.tsx — Frontend entry point
-// ─────────────────────────────────────────────────────────────────────────────
+import { render } from "preact";
+import "./styles.css";
 
-import { render } from 'preact';
-import { signal } from '@preact/signals';
-import App from './App';
-// @ts-ignore - CSS modules not typed
-import './styles/global.css';
+const root = document.getElementById("app");
+if (!root) throw new Error("Roost: #app root element is missing");
 
-// Global signals for auth state
-export const auth = signal<{ account: { id: string; username: string; role: string } | null; loading: boolean }>({
-  account: null,
-  loading: true,
-});
-
-// Check auth on load
-async function checkAuth() {
-  try {
-    const res = await fetch('/api/auth/me');
-    if (res.ok) {
-      const data = await res.json();
-      auth.value = { account: data.account, loading: false };
-    } else {
-      auth.value = { account: null, loading: false };
-    }
-  } catch {
-    auth.value = { account: null, loading: false };
-  }
+function showFatal(err: unknown): void {
+  console.error("Roost fatal error:", err);
+  const box = document.createElement("div");
+  box.style.cssText = "color:#d64545;padding:20px;font-family:system-ui";
+  const h = document.createElement("h1");
+  h.textContent = "Roost failed to start";
+  const pre = document.createElement("pre");
+  pre.style.whiteSpace = "pre-wrap";
+  pre.textContent = err instanceof Error ? `${err.message}\n${err.stack ?? ""}` : String(err);
+  box.append(h, pre);
+  root!.replaceChildren(box);
 }
 
-checkAuth();
+// Dynamic import so errors thrown while LOADING modules (not just while rendering) are shown
+// instead of leaving a blank page.
+import("./app")
+  .then(({ App }) => {
+    try {
+      render(<App />, root);
+    } catch (err) {
+      showFatal(err);
+    }
+  })
+  .catch(showFatal);
 
-// Render
-render(<App />, document.getElementById('root')!);
+window.addEventListener("unhandledrejection", (e) => console.error("Unhandled rejection:", e.reason));

@@ -1,30 +1,16 @@
-# Dependencies
+# dependencies & build output
 node_modules/
-
-# Build outputs
 dist/
+
+# wrangler local state & generated types
 .wrangler/
+worker-configuration.d.ts
 
-# Environment files
+# local secrets — NEVER commit
 .dev.vars
-*.local
+.dev.vars.local
 
-# IDE
-.vscode/
-.idea/
-*.swp
-*.swo
-
-# OS
-.DS_Store
-Thumbs.db
-
-# Logs
+# misc
 *.log
-npm-debug.log*
-
-# Test coverage
-coverage/
-
-# TypeScript cache
+.DS_Store
 *.tsbuildinfo

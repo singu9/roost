@@ -1,11 +1,14 @@
-# Local development secrets. Copy to .dev.vars (never commit .dev.vars).
-# In production, set ADMIN_USERNAME and ADMIN_PASSWORD as Secrets on the Worker.
+# Roost — LOCAL development values only (read by wrangler / the Cloudflare Vite plugin from `.dev.vars`).
+#
+#   cp .dev.vars.example .dev.vars
+#
+# In production these are Worker Secrets (dashboard: Worker → Settings → Variables and Secrets → type "Secret").
+# Never put them in wrangler.jsonc. There is no default: if either is missing, sign-in and WebDAV answer 500.
 
-# The single login for the web UI and WebDAV. Both are required; there is no default.
-ADMIN_USERNAME=admin
-ADMIN_PASSWORD=notetion-local-dev
+# The single login for the web UI and WebDAV (/dav/).
+ADMIN_USERNAME=localdev
+ADMIN_PASSWORD=local-dev-password
 
-# Optional: encryption key for off-site backup configs
-# Generate with: openssl rand -base64 48
-# Losing or rotating it makes saved backup configs unreadable
-BACKUP_ENCRYPTION_KEY=
+# Optional: encrypts off-site backup (WebDAV / S3) credentials stored in D1. Needed only to create backup configs.
+# Generate: openssl rand -base64 48. Keep a copy: if it is lost or changed, saved backup configs can't be decrypted.
+BACKUP_ENCRYPTION_KEY=local-dev-backup-key-change-me-at-least-32-chars

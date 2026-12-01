@@ -1,222 +1,181 @@
 # Roost
 
-**Roost: Cloudflare D1 WebDAV Drive + Markdown Notepad** — runs entirely on Cloudflare Workers Free plan.
+Private **Markdown notepad + WebDAV file drive** running entirely on the **Cloudflare Workers Free plan**.
 
-A single Worker that combines:
-- 📁 **WebDAV Drive** — mount from macOS Finder, Windows Explorer, rclone, Cyberduck
-- 📝 **Markdown Notepad** — CodeMirror 6 editor, live preview, wiki-links, tags, search
-- ☁️ **Cloudflare Native** — D1 for all storage (no KV), Workers for compute, Durable Objects for sync
+Roost is one Worker with two sections, switched from the sidebar (or the bottom tab bar on phones):
 
-*Your files and notes, settled on the edge.*
+- **Notes** — the full Notetion notepad: CodeMirror 6 Markdown editor, live preview, wiki-links, backlinks,
+  graph, outline, command palette, version history, full-text search, tags, sharing, MCP, AI search,
+  backups, API keys, offline editing, PWA and English / 正體中文 UI.
+- **Drive** — the d1-driver file manager: files stored in D1 in 512 KiB chunks, chunked parallel uploads,
+  drag & drop, grid/list views, move / copy / rename / delete, previews, and a WebDAV server at `/dav/`.
+
+Everything lives in your own Cloudflare account: two D1 databases, two Durable Objects, two cron triggers. No KV, no R2.
 
 ## Features
 
-### Drive (WebDAV + Web UI)
-- Chunked uploads (4 MB pieces → 512 KiB D1 rows) with progress bars
-- Drag & drop, multi-select, move/copy/rename/delete
-- Grid & list views, folder tree navigation
-- Preview images, video, audio, text/code inline
-- WebDAV at `/dav/` — mount anywhere
+### Notes (from Notetion)
+| Feature | Details |
+| --- | --- |
+| Markdown editor | CodeMirror 6 with Markdown syntax highlighting (headings, emphasis, lists, code, links), line numbers, folding, search |
+| Live preview | Per pane: edit / split / preview, sync scroll; markdown-it + PrismJS code highlighting + KaTeX math + Mermaid diagrams, callouts (`> [!tip]`), task lists, `%%comments%%` |
+| Writing modes | Independent title field, desktop dual panes, outline panel, focus mode, typewriter mode |
+| Wiki | `[[Note title]]` links, `![[embeds]]`, block refs `[[title#^id]]`, backlinks panel, knowledge graph (d3-style force view) |
+| Organise | Folders (drag notes onto folders), inline `#tags`, favorite / pin / archive, trash with 30-day purge |
+| Search | Command palette (Ctrl/Cmd+K), D1 FTS5 + CJK substring fallback, recents; optional semantic / hybrid search via Workers AI |
+| History | Version snapshot on every content change, restore from Version history; retention cron (50 per note) |
+| Attachments | Paperclip button in the editor toolbar uploads a file (≤ 5 MB) into the note and inserts a Markdown link / image; stored chunked in the `roost-files` D1 database |
+| Sharing & export | Public share links `/s/:slug` with optional passphrase and expiry; JSON / Markdown export |
+| Backups | Manual and scheduled (cron) backups to your own WebDAV or S3, credentials encrypted with `BACKUP_ENCRYPTION_KEY` |
+| MCP / API | API keys (`ink_…`), MCP server at `/mcp`, OAuth 2.1 + PKCE (off unless `ENABLE_MCP_OAUTH=true`) |
+| Offline & sync | Installable PWA, IndexedDB cache and offline write queue, optimistic concurrency, `SyncHub` Durable Object for live updates across devices |
+| UI | Light / dark / system theme, 6 accent colours, English and 正體中文, mobile layout with bottom tab bar |
 
-### Notepad
-- CodeMirror 6 with Markdown, syntax highlighting, vim bindings
-- Split editor/preview with sync scroll
-- KaTeX math, Mermaid diagrams, PrismJS code highlighting
-- Wiki-links `[[note]]` with autocomplete
-- Tags, favorites, pin, archive, trash/restore
-- Full-text search (FTS5), version history
-- Command palette (Cmd+K)
+### Drive (from d1-driver)
+| Feature | Details |
+| --- | --- |
+| Upload | Button or drag & drop anywhere; 4 MB pieces × 3 in parallel, progress tray, automatic retry, 50 MB per file |
+| Folders | New folder; WebDAV `MKCOL` |
+| Browse | Breadcrumbs, grid / list view, filter current folder, sort by name / size / date, storage ring (D1 500 MB free-plan limit) |
+| Actions | Right-click menu: open, download, copy direct link, rename, move to…, copy to…, delete; multi-select (checkbox / Ctrl-click / Ctrl+A) with bulk move and delete; Backspace = up, Delete = delete |
+| Preview | Images, video, audio and text / code files inline |
+| WebDAV | `/dav/`: `OPTIONS PROPFIND PROPPATCH GET HEAD PUT MKCOL DELETE MOVE COPY LOCK UNLOCK` (locks are stateless stubs so Finder / iOS / Office treat the share as writable) |
 
-### Unified
-- Single Cloudflare Worker deployment
-- Session auth (web) + HTTP Basic auth (WebDAV)
-- Shared folder tree (Drive folders + Notes folders)
-- D1 only — no KV dependency
-- Durable Objects for realtime sync
+## Login
 
-## Quick Deploy (5 minutes)
+There is exactly **one** account. Its username and password come from two Worker **secrets**:
+`ADMIN_USERNAME` and `ADMIN_PASSWORD`. Neither has a default. If either is missing, sign-in (and WebDAV) answers
+HTTP 500 with a message naming the missing secret.
 
-```bash
-# 1. Clone & install
-git clone https://github.com/singu9/roost.git
-cd roost
+- The first successful sign-in creates the account and seeds two starter notes.
+- Changing `ADMIN_USERNAME` later **renames** that same account; all notes and files stay.
+- The web UI and WebDAV use the same username and password. WebDAV always requires it (HTTP Basic auth).
+- Failed sign-ins are rate-limited per IP (8 failures / 15 minutes), for the web login and WebDAV alike.
+
+## Configuration
+
+| Name | Type | Required | Purpose |
+| --- | --- | --- | --- |
+| `ADMIN_USERNAME` | Secret | **Yes** | Username of the single account (web + WebDAV) |
+| `ADMIN_PASSWORD` | Secret | **Yes** | Password of the single account (web + WebDAV) |
+| `BACKUP_ENCRYPTION_KEY` | Secret | No | Encrypts off-site backup credentials. Only needed to create backup configs. Generate with `openssl rand -base64 48`; keep a copy (losing or changing it makes saved backup configs unreadable) |
+| `APP_VERSION` | Variable (`wrangler.jsonc`) | No | Shown by `/api/health` |
+| `ENABLE_MCP_OAUTH` | Variable (`wrangler.jsonc`) | No | `"true"` enables `/mcp`, `/oauth`, `/api/oauth`, `/api/api-keys`; otherwise they return 404 |
+| `DAV_CORS_ORIGINS` | Variable | No | `*` or a comma-separated list of origins allowed to call `/dav/` from a browser app. Unset = no CORS |
+| `DAV_DEBUG` | Variable | No | `1` puts the real error text into WebDAV 500 responses |
+
+Never put `ADMIN_USERNAME` / `ADMIN_PASSWORD` in `wrangler.jsonc`: a deploy re-applies `vars` and would overwrite them.
+Secrets set in the dashboard survive deploys.
+
+| Binding | Resource | Contents |
+| --- | --- | --- |
+| `DB` | D1 `roost-notes` | Accounts, sessions, notes, folders, tags, settings, versions, FTS, wiki links, MCP / OAuth / API keys, AI vectors, shares, backups, login attempts |
+| `FILES_DB` | D1 `roost-files` | Drive `nodes` + `chunks`, note attachments `files` + `file_chunks` |
+| `SYNC_HUB` | Durable Object (SQLite) | Live sync WebSocket hub |
+| `CREDENTIAL_VAULT` | Durable Object (SQLite) | Kept for the existing DO migration (backup credentials now live encrypted in D1) |
+| `AI` | Workers AI | Optional semantic search embeddings |
+| Crons | `17 3 * * *`, `0 */6 * * *` | Cleanup (sessions, trash purge, version retention) and scheduled backups |
+
+Each database has exactly one schema file: `migrations/notes/0001_init.sql` and `migrations/files/0001_init.sql`.
+
+## Deploy from the Cloudflare dashboard
+
+Roost is a **Worker with static assets** (not a Pages project), deployed with Workers Builds.
+
+**1. Create the two databases** — Storage & databases → D1 → *Create*: `roost-notes` and `roost-files`.
+If you create new ones, copy each *Database ID* into `wrangler.jsonc` (`d1_databases[].database_id`) and push.
+The IDs already in this repo are the existing `roost-notes` / `roost-files` databases.
+
+**2. Load the schemas** — open each database → *Console*, paste the whole file and run it:
+- `roost-notes` ← `migrations/notes/0001_init.sql`
+- `roost-files` ← `migrations/files/0001_init.sql`
+
+Run each file once, on an empty database. The Console does not record migrations, so afterwards do not also run
+`wrangler d1 migrations apply` against that database (it would try to create the tables again). If the Console rejects
+the full-text-search triggers in the notes file (`CREATE TRIGGER … BEGIN … END;`), run that file with wrangler instead:
+`npx wrangler d1 execute roost-notes --remote --file=migrations/notes/0001_init.sql`.
+
+> Upgrading from an earlier Roost build? Its tables differ. Start from empty databases (create new ones, or drop the
+> old tables in the Console), then load the two files above.
+
+**3. Import the repository** — Workers & Pages → *Create* → *Import a repository* → pick this repo, branch `main`.
+- Worker name: `roost` (must equal `"name"` in `wrangler.jsonc`)
+- Build command: `npm run build`
+- Deploy command: `npx wrangler deploy`
+- If the build says `vite: not found`, add the build variable `NODE_ENV=development` (or use `npm install --include=dev && npm run build`).
+
+**4. Set the secrets** — Worker → Settings → *Variables and Secrets* → *Add* → type **Secret**:
+`ADMIN_USERNAME`, `ADMIN_PASSWORD`, and optionally `BACKUP_ENCRYPTION_KEY`.
+
+**5. Deploy and check** — push a commit or *Retry deployment*. Open `https://roost.<your-subdomain>.workers.dev`,
+check `/api/health`, sign in. Cron triggers are registered by the deploy.
+
+Optional: to compute AI embeddings in the background instead of during the save request, create a Queue and add a
+producer binding named `EMBEDDING_QUEUE` plus a consumer for the same queue; the Worker uses it automatically when present.
+
+## WebDAV
+
+Mount URL: `https://<your-worker>/dav/` — sign in with `ADMIN_USERNAME` / `ADMIN_PASSWORD`.
+
+| Client | How |
+| --- | --- |
+| macOS Finder | Go → Connect to Server (⌘K) → `https://<your-worker>/dav/` |
+| Windows Explorer | Map network drive → `https://<your-worker>/dav/` |
+| rclone | `rclone config` → type `webdav`, vendor `other`, URL `https://<your-worker>/dav/` |
+| Cyberduck | Open Connection → WebDAV (HTTPS) |
+
+The Drive tab and WebDAV show the same files. Files over 50 MB are refused (the Worker assembles downloads in memory).
+
+## How storage works
+
+D1 is SQLite, so file bytes are stored as BLOB rows of 512 KiB (`chunks` for the Drive, `file_chunks` for note
+attachments), far below D1's per-value limit. Drive uploads arrive as 4 MB pieces (8 chunks each) so no request
+exceeds Cloudflare's limits; downloads re-assemble the chunks in order. Folders are explicit rows, so empty folders
+survive sync clients. Writes through WebDAV are staged and swapped in atomically.
+
+## Local development
+
+```sh
 npm install
-
-# 2. Create the two D1 databases
-npx wrangler d1 create roost-notes   # notes, login, settings
-npx wrangler d1 create roost-files   # file drive
-# Copy each printed database_id into wrangler.jsonc
-
-# 3. Run migrations locally
-cp .dev.vars.example .dev.vars
-# Edit .dev.vars with a strong ADMIN_PASSWORD
-npm run db:migrate:local
-
-# 4. Start dev server
-npm run dev
-# Open http://localhost:5173
-
-# 5. Deploy to Cloudflare
-npx wrangler d1 migrations apply roost-notes --remote
-npx wrangler d1 migrations apply roost-files --remote
-npx wrangler secret put ADMIN_USERNAME
-npx wrangler secret put ADMIN_PASSWORD
-npx wrangler secret put BACKUP_ENCRYPTION_KEY  # optional
-npm run deploy
+cp .dev.vars.example .dev.vars        # local test credentials only
+npm run db:migrate:local              # applies both schemas to the local D1s (.wrangler/state)
+npm run dev                           # http://localhost:5173
 ```
 
-## Databases
+| Script | Purpose |
+| --- | --- |
+| `dev` | Vite dev server + local `workerd` (D1 / DO simulated; Workers AI is remote and optional) |
+| `build` | Production build (client → `dist/client`, worker → `dist/worker` + generated `wrangler.json`) |
+| `preview` | Run the built app in local `workerd` |
+| `typecheck` | Generate binding types and run `tsc` for `src/` and `worker/` |
+| `test` | Unit tests (FTS, rate limiting, shares, MCP, autosave, service worker, …) |
+| `db:migrate:local` / `db:reset:local` | Apply / wipe and re-apply the local schemas |
 
-Roost uses two D1 databases, each with one SQL file:
+End-to-end checks against a running build (`npm run build && npx vite preview --port 4173`):
 
-| Database | Binding | SQL file | Contents |
-|---|---|---|---|
-| `roost-notes` | `DB` | `migrations/notes/0001_init.sql` | Login, sessions, settings, note folders, notes, versions, tags, full-text search, shares, OAuth, backups |
-| `roost-files` | `FILES_DB` | `migrations/files/0001_init.sql` | Drive: `nodes` (every file and folder, keyed by path; `/` is implicit) and `chunks` (file bytes, 512 KiB per row) |
-
-```bash
-# Create (once), then paste each database_id into wrangler.jsonc
-npx wrangler d1 create roost-notes
-npx wrangler d1 create roost-files
-
-# Apply the schema locally
-npx wrangler d1 migrations apply roost-notes --local
-npx wrangler d1 migrations apply roost-files --local
-
-# Apply the schema to Cloudflare
-npx wrangler d1 migrations apply roost-notes --remote
-npx wrangler d1 migrations apply roost-files --remote
+```sh
+ROOST_URL=http://localhost:4173 ROOST_USER=localdev ROOST_PASSWORD=local-dev-password bash tests/api_smoke.sh
+ROOST_URL=http://localhost:4173 ROOST_USER=localdev ROOST_PASSWORD=local-dev-password python tests/ui_test.py
 ```
 
-The two databases are independent: there are no foreign keys between them. A database created from older Roost migrations (the single `roost-db`) must be recreated, since D1 tracks migrations by file name.
-
-## Deploy from the Dashboard (no CLI)
-
-1. **Create the databases.** Go to Storage & Databases → D1 → Create, and make `roost-notes` and `roost-files`.
-2. **Load the schemas.** Open each database's **Console** tab and run its SQL file:
-   - `roost-notes` ← `migrations/notes/0001_init.sql`
-   - `roost-files` ← `migrations/files/0001_init.sql`
-3. **Add the IDs.** Copy each database ID into `wrangler.jsonc` (`REPLACE_WITH_NOTES_DATABASE_ID`, `REPLACE_WITH_FILES_DATABASE_ID`) and commit.
-4. **Create the Worker.** Go to Workers & Pages → Create → Import a repository, pick this repo, and set:
-   - Build command: `npm run build`
-   - Deploy command: `npx wrangler deploy`
-5. **Set the login.** In the Worker's Settings → Variables and Secrets, add `ADMIN_USERNAME` and `ADMIN_PASSWORD` as **Secrets** (and `BACKUP_ENCRYPTION_KEY` if you use backups). There is no default username. Secrets survive deploys; changing `ADMIN_USERNAME` later renames the same account, so your notes stay.
-
-> **Note:** The Console does not record migrations. Once you set a database up this way, don't run `wrangler d1 migrations apply` on it: it would try to create the tables again and fail. If the notes schema's full-text search triggers won't run in the Console, apply that file with wrangler instead (see Databases).
-
-## WebDAV Connection
-
-**Mount URL:** `https://<your-worker>.workers.dev/dav/`
-
-| Client | Instructions |
-|--------|--------------|
-| **macOS Finder** | ⌘K → paste URL → enter credentials |
-| **Windows Explorer** | `net use W: https://.../dav/ /user:admin yourpassword` |
-| **rclone** | `rclone config` → type `webdav`, vendor `other` |
-| **Cyberduck** | New Connection → WebDAV (HTTPS) |
-
-WebDAV always requires a login: use the same `ADMIN_USERNAME` / `ADMIN_PASSWORD` as the web UI.
-
-## Project Structure
+## Project layout
 
 ```
-roost/
-├── worker/                    # Cloudflare Worker (Hono)
-│   ├── index.ts              # Entry point
-│   ├── lib/
-│   │   ├── auth.ts           # Session + Basic auth
-│   │   ├── store.ts          # Notes data layer (roost-notes)
-│   │   ├── drive.ts          # Drive data layer (roost-files)
-│   │   ├── util.ts           # Helpers
-│   │   └── cron.ts           # Scheduled cleanup
-│   ├── routes/
-│   │   ├── auth.ts           # /api/auth/*
-│   │   ├── dav.ts            # /dav/* (WebDAV)
-│   │   ├── files.ts          # /api/files/* (Drive REST)
-│   │   ├── folders.ts        # /api/folders/*
-│   │   ├── notes.ts          # /api/notes/* (Notepad)
-│   │   ├── search.ts         # /api/search/*
-│   │   ├── tags.ts           # /api/tags/*
-│   │   └── settings.ts       # /api/settings/*
-│   └── do/
-│       ├── sync-hub.ts       # Durable Object: realtime sync
-│       └── credential-vault.ts
-├── src/                       # Frontend (Preact + Vite)
-│   ├── main.tsx              # Entry
-│   ├── App.tsx               # Main layout (tabs: Drive/Notes/Search)
-│   ├── components/
-│   │   ├── Shared.tsx        # Toast, Modal, ContextMenu, etc.
-│   │   ├── DriveView.tsx     # File manager
-│   │   └── NotesView.tsx     # Markdown editor
-│   └── styles/
-│       └── global.css        # Dark glassmorphism theme
-├── migrations/
-│   ├── notes/0001_init.sql   # roost-notes schema
-│   └── files/0001_init.sql   # roost-files schema (d1-driver)
-├── wrangler.jsonc            # Worker config
-├── package.json
-├── tsconfig.json
-├── vite.config.ts
-└── .dev.vars.example
+worker/            Hono Worker (from Notetion) + drive/ (from d1-driver)
+  index.ts         routes: /api/*, /dav/*, /s/*, /mcp, /oauth, /sync, cron, queue consumer
+  auth.ts          single-admin login from ADMIN_USERNAME / ADMIN_PASSWORD secrets
+  files.ts         note attachments, chunked into roost-files
+  drive/store.ts   d1-driver data layer (nodes + chunks)
+  drive/api.ts     /api/drive/* JSON API for the Drive UI
+  drive/dav.ts     /dav/* WebDAV server
+  do/              SyncHub, CredentialVault Durable Objects
+src/               Preact app (from Notetion)
+  drive/           Drive section: d1-driver's UI (DriveView.tsx markup, drive.ts controller, drive.css)
+migrations/notes/0001_init.sql   roost-notes schema
+migrations/files/0001_init.sql   roost-files schema
 ```
 
-## Architecture
+## Credits & license
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    Cloudflare Worker                        │
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────────────┐  │
-│  │  /dav/*     │  │ /api/*      │  │  Static Assets      │  │
-│  │  WebDAV     │  │  REST API   │  │  (Preact + Vite)    │  │
-│  │  (Basic)    │  │  (Session)  │  │  Drive + Notes UI   │  │
-│  └──────┬──────┘  └──────┬──────┘  └──────────┬──────────┘  │
-│         │                │                     │             │
-│         │                ├─────────────────────┘             │
-│         ▼                ▼                                   │
-│  ┌──────────────┐  ┌──────────────┐                          │
-│  │ roost-files  │  │ roost-notes  │                          │
-│  │ (FILES_DB)   │  │ (DB)         │                          │
-│  │ - nodes      │  │ - accounts   │                          │
-│  │ - chunks     │  │ - sessions   │                          │
-│  │              │  │ - settings   │                          │
-│  │              │  │ - folders    │                          │
-│  │              │  │ - notes, FTS │                          │
-│  │              │  │ - tags       │                          │
-│  └──────────────┘  └──────────────┘                          │
-└─────────────────────────────────────────────────────────────┘
-```
-
-## Development
-
-```bash
-npm run dev          # Vite + local workerd (D1/KV/DO simulated)
-npm run build        # Production build
-npm run preview      # Test built app locally
-npm run typecheck    # TypeScript check (src + worker)
-npm run test         # Run tests
-npm run db:migrate:local   # Apply migrations to local D1
-npm run db:reset:local     # Wipe local D1 and re-migrate
-```
-
-## Environment Variables
-
-| Variable | Required | Description |
-|----------|----------|-------------|
-| `ADMIN_USERNAME` | Yes | Username for the web UI and WebDAV. Secret; no default |
-| `ADMIN_PASSWORD` | Yes | Password for the web UI and WebDAV. Set via `wrangler secret put` |
-| `DAV_CORS_ORIGINS` | No | CORS for browser WebDAV (default: `*`) |
-| `MAX_FILE_SIZE` | No | Upload limit in bytes (default: 50MB) |
-| `BACKUP_ENCRYPTION_KEY` | No | For off-site backups (Notetion feature) |
-| `ENABLE_MCP_OAUTH` | No | Enable MCP/OAuth endpoints (default: false) |
-
-## Migration from d1-driver / Notetion
-
-Run the migration scripts in `scripts/` (to be added) to import existing data.
-
-## License
-
-MIT — see [LICENSE](LICENSE) for details.
-
----
-
-**Roost** — Your files and notes, settled on the edge.
+MIT — see [LICENSE](LICENSE). Roost is built from the original code of
+[Notetion](https://github.com/transfermer/Notetion) (notepad, MIT) and [d1-driver](https://github.com/sngpro/d1-driver) (drive + WebDAV).

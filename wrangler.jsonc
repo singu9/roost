@@ -4,47 +4,59 @@
   "compatibility_date": "2026-10-24",
   "main": "./worker/index.ts",
   "upload_source_maps": true,
+
+  // Assets: `directory` is injected automatically by the Cloudflare Vite plugin
+  // at build time (do not set it here). SPA fallback + Worker-first API routes.
   "assets": {
-    "directory": "./dist/client",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/dav/*", "/s/*", "/oauth/*", "/mcp", "/mcp/*", "/sync/*", "/.well-known/*"]
+    "run_worker_first": ["/api/*", "/dav", "/dav/*", "/s/*", "/oauth/*", "/mcp", "/mcp/*", "/sync/*", "/.well-known/*"]
   },
-  // ADMIN_USERNAME and ADMIN_PASSWORD are secrets (Settings → Variables and Secrets).
-  // Never put them here: deploy would overwrite the dashboard values.
+
+  // ADMIN_USERNAME and ADMIN_PASSWORD are Secrets (dashboard: Worker → Settings → Variables and Secrets).
+  // Never put them here: a deploy re-applies "vars" and would overwrite the dashboard values.
   "vars": {
     "APP_VERSION": "0.1.0",
-    "ENABLE_MCP_OAUTH": "false",
-    "DAV_CORS_ORIGINS": "*",
-    "MAX_FILE_SIZE": "52428800"
+    // MCP / OAuth / API-key endpoints are disabled unless this is "true".
+    "ENABLE_MCP_OAUTH": "false"
   },
+
   "d1_databases": [
     {
-      // Notes, login, settings
+      // Accounts, notes, folders, tags, settings, versions, FTS, MCP, AI, shares, backups, login attempts
       "binding": "DB",
       "database_name": "roost-notes",
       "database_id": "eabf1772-e456-405b-b7a5-2cd33f560e22",
       "migrations_dir": "migrations/notes"
     },
     {
-      // File drive (nodes + chunks)
+      // Drive (nodes + chunks) and note attachments (files + file_chunks)
       "binding": "FILES_DB",
       "database_name": "roost-files",
       "database_id": "f5abc3b0-3192-4e13-ab8a-4f7fa466cf86",
       "migrations_dir": "migrations/files"
     }
   ],
+
+  // Workers AI binding (optional — semantic search; keyword search works without it).
+  "ai": {
+    "binding": "AI"
+  },
+
   "durable_objects": {
     "bindings": [
       { "name": "SYNC_HUB", "class_name": "SyncHub" },
       { "name": "CREDENTIAL_VAULT", "class_name": "CredentialVault" }
     ]
   },
+  // SQLite-backed classes (required on the Workers Free plan)
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["SyncHub", "CredentialVault"] }
   ],
+
   "triggers": {
     "crons": ["17 3 * * *", "0 */6 * * *"]
   },
+
   "observability": {
     "enabled": true
   }
