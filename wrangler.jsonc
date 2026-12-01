@@ -25,14 +25,14 @@
       // Accounts, notes, folders, tags, settings, versions, FTS, MCP, AI, shares, backups, login attempts
       "binding": "DB",
       "database_name": "roost-notes",
-      "database_id": "eabf1772-e456-405b-b7a5-2cd33f560e22",
+      "database_id": "ae48e7a7-e04e-4cd2-8470-beec9f8ed307",
       "migrations_dir": "migrations/notes"
     },
     {
       // Drive (nodes + chunks) and note attachments (files + file_chunks)
       "binding": "FILES_DB",
       "database_name": "roost-files",
-      "database_id": "f5abc3b0-3192-4e13-ab8a-4f7fa466cf86",
+      "database_id": "e69e248d-eb52-4c37-ab87-6983d0020e3c",
       "migrations_dir": "migrations/files"
     }
   ],
