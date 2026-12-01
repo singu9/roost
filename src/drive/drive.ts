@@ -6,12 +6,14 @@
  *  - API under /api/drive (Roost session auth instead of browser Basic auth);
  *  - strings go through dt() (English + Traditional Chinese);
  *  - global listeners are removed again when the Drive section is left (mountDrive returns cleanup);
- *  - the folder path is kept in the URL hash as "#drive:/path".
+ *  - the folder path is kept in the URL hash as "#drive:/path";
+ *  - images and videos show real thumbnails (./thumbs.ts) and the preview pages through the folder's media.
  */
 import { dt } from "./strings";
 import { account } from "../store";
 import { appendToCurrentNote, currentNoteId } from "../note-insert";
-import { driveMarkdown } from "../../worker/drive/links";
+import { driveMarkdown, driveFileUrl } from "../../worker/drive/links";
+import { hydrateThumbs, isSvg, mediaKind, peekThumb, thumbImgHtml, thumbKind } from "./thumbs";
 
 export function mountDrive(root) {
   const $ = (s, el = root) => el.querySelector(s);
@@ -113,6 +115,8 @@ export function mountDrive(root) {
     const ext = item.name.split('.').pop().toLowerCase();
     const m = item.mime || '';
     if (ext === 'pdf' || m === 'application/pdf') return 'pdf';
+    const media = mediaKind(item);
+    if (media) return media;
     if (m.startsWith('image/')) return 'image';
     if (m.startsWith('video/')) return 'video';
     if (m.startsWith('audio/')) return 'audio';
@@ -162,10 +166,27 @@ export function mountDrive(root) {
       $('#dv-list-wrap').hidden = false;
       $('#dv-list-body').innerHTML = items.map(rowHtml).join('');
     }
+    stopThumbs();
+    stopThumbs = hydrateThumbs(state.view === 'grid' ? $('#dv-grid') : $('#dv-list-body'),
+      (p) => state.items.find((i) => i.path === p));
     updateBulkbar();
     $('#dv-btn-view').innerHTML = state.view === 'grid'
       ? '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 10h16M4 15.5h16M10.5 10V20"/></svg>'
       : '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>';
+  }
+
+  let stopThumbs = () => {};
+
+  // Icon tile; for images and videos it doubles as the thumbnail holder (icon stays as the fallback).
+  function ftileHtml(item, cat) {
+    const tk = item.type === 'file' ? thumbKind(item) : null;
+    if (!tk) return `<div class="dv-ftile ${GRAD[cat]}">${ftileSvg(cat)}</div>`;
+    const cached = peekThumb(item);
+    return `<div class="dv-ftile dv-media ${GRAD[cat]} ${tk === 'video' ? 'is-video' : ''} ${cached ? 'has-thumb' : ''}"` +
+      ` data-thumb-path="${escAttr(item.path)}"${cached !== undefined ? ' data-thumb-done="1"' : ''}>` +
+      `${ftileSvg(cat)}${cached ? thumbImgHtml(cached) : ''}` +
+      (tk === 'video' ? '<span class="dv-play-badge"><svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg></span>' : '') +
+      `</div>`;
   }
 
   function tileHtml(item) {
@@ -177,7 +198,7 @@ export function mountDrive(root) {
     return `
     <div class="dv-tile ${sel ? 'selected' : ''}" data-path="${escAttr(item.path)}" data-type="${item.type}">
       <button class="dv-pick ${sel ? 'checked' : ''}" title="${escAttr(dt('select'))}">${CHECK_SVG}</button>
-      <div class="dv-ftile ${GRAD[cat]}">${ftileSvg(cat)}</div>
+      ${ftileHtml(item, cat)}
       <span class="dv-name">${escHtml(item.name)}</span>
       <span class="dv-meta">${meta}</span>
     </div>`;
@@ -189,7 +210,7 @@ export function mountDrive(root) {
     return `
     <tr class="dv-row ${sel ? 'selected' : ''}" data-path="${escAttr(item.path)}" data-type="${item.type}">
       <td class="dv-pick-cell"><button class="dv-pick ${sel ? 'checked' : ''}" title="${escAttr(dt('select'))}">${CHECK_SVG}</button></td>
-      <td><div class="dv-cell-name"><div class="dv-ftile ${GRAD[cat]}">${ftileSvg(cat)}</div><span class="dv-name">${escHtml(item.name)}</span></div></td>
+      <td><div class="dv-cell-name">${ftileHtml(item, cat)}<span class="dv-name">${escHtml(item.name)}</span></div></td>
       <td class="dv-meta">${item.type === 'folder' ? '—' : fmtBytes(item.size)}</td>
       <td class="dv-meta">${fmtDate(item.updated_at)}</td>
       <td class="dv-meta"></td>
@@ -495,46 +516,122 @@ export function mountDrive(root) {
 
   /* ── preview ─────────────────────────────────────────────────────────── */
 
-  const TEXT_EXT = new Set(['txt','md','log','json','csv','yml','yaml','xml','ini','conf','toml','env','gitignore']);
+  const TEXT_EXT = new Set(['txt','md','markdown','log','json','csv','yml','yaml','xml','ini','conf','toml','env','gitignore']);
+  const PREV_ICON = '<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>';
+  const NEXT_ICON = '<svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>';
+
+  const isMedia = (it) => it.type === 'file' && ['image', 'video', 'audio'].includes(mediaKind(it));
 
   async function previewItem(item) {
-    const cat = category(item);
-    const url = '/api/drive/download?path=' + encodeURIComponent(item.path);
+    // Prev/next pages through the media of the folder in its current sort/filter order.
+    const media = isMedia(item) ? state.filtered.filter(isMedia) : [item];
+    let index = Math.max(0, media.findIndex((i) => i.path === item.path));
+    let current = item;
+    let blobUrl = null;   // SVG preview blob, revoked on navigation/close
+
     const body = document.createElement('div');
     body.className = 'dv-preview-body';
-    body.innerHTML = `<div class="dv-preview-name">${escHtml(item.name)} · ${fmtBytes(item.size)}</div>`;
-    const holder = document.createElement('div');
+    body.innerHTML = `
+      <div class="dv-preview-stage"></div>
+      <div class="dv-preview-name"></div>
+      ${media.length > 1 ? `<button class="dv-nav prev" title="${escAttr(dt('previous'))}" aria-label="${escAttr(dt('previous'))}">${PREV_ICON}</button>
+      <button class="dv-nav next" title="${escAttr(dt('next'))}" aria-label="${escAttr(dt('next'))}">${NEXT_ICON}</button>` : ''}`;
+    const stage = $('.dv-preview-stage', body);
 
-    try {
-      if (cat === 'image' && ext(item.name) !== 'svg') {
-        holder.innerHTML = `<img src="${url}" alt="">`;
-        body.prepend(holder);
-      } else if (cat === 'video') {
-        holder.innerHTML = `<video src="${url}" controls autoplay muted></video>`;
-        body.prepend(holder);
-      } else if (cat === 'audio') {
-        holder.innerHTML = `<audio src="${url}" controls autoplay></audio>`;
-        body.prepend(holder);
-      } else if (TEXT_EXT.has(ext(item.name)) || item.mime.startsWith('text/') ||
-                 ['json','javascript','typescript','css','html','markdown','xml','yaml'].some((t) => item.mime.includes(t))) {
-        if (item.size <= 512 * 1024) {
-          const text = await fetch(url, { credentials: 'same-origin' }).then((r) => r.text());
-          holder.innerHTML = `<pre></pre>`;
-          $('pre', holder).textContent = text;
+    function stopMedia() {
+      $$('video, audio', stage).forEach((m) => { try { m.pause(); m.removeAttribute('src'); m.load(); } catch {} });
+      if (blobUrl) { URL.revokeObjectURL(blobUrl); blobUrl = null; }
+    }
+
+    async function show(it) {
+      stopMedia();
+      current = it;
+      const cat = category(it);
+      const kind = mediaKind(it);
+      const url = driveFileUrl(it.path);
+      const h3 = body.closest('.dv-modal')?.querySelector('h3');
+      if (h3) h3.textContent = it.name;
+      $('.dv-preview-name', body).textContent =
+        `${it.name} · ${fmtBytes(it.size)}` + (media.length > 1 ? ` · ${index + 1} / ${media.length}` : '');
+      stage.className = 'dv-preview-stage kind-' + (kind || cat);
+      stage.innerHTML = '';
+      try {
+        if (kind === 'image') {
+          let src = url;
+          if (isSvg(it)) {
+            // Served as an attachment on purpose; render it only through <img> from a typed blob.
+            const blob = await fetch(url, { credentials: 'same-origin' }).then((r) => r.blob());
+            if (current !== it) return;
+            blobUrl = URL.createObjectURL(new Blob([blob], { type: 'image/svg+xml' }));
+            src = blobUrl;
+          }
+          const img = document.createElement('img');
+          img.className = 'dv-preview-img fit';
+          img.alt = it.name;
+          img.title = dt('clickToZoom');
+          img.src = src;
+          img.onclick = () => { img.classList.toggle('fit'); stage.classList.toggle('zoomed'); };
+          img.onerror = () => { stage.innerHTML = `<p class="msg">${escHtml(dt('noPreview'))}</p>`; };
+          stage.appendChild(img);
+        } else if (kind === 'video') {
+          const v = document.createElement('video');
+          v.controls = true; v.playsInline = true; v.preload = 'metadata';
+          v.src = url;
+          stage.appendChild(v);
+          v.play().catch(() => {});
+        } else if (kind === 'audio') {
+          const a = document.createElement('audio');
+          a.controls = true; a.preload = 'metadata';
+          a.src = url;
+          stage.innerHTML = `<div class="dv-ftile g-audio dv-audio-art">${ftileSvg('audio')}</div>`;
+          stage.appendChild(a);
+          a.play().catch(() => {});
+        } else if (kind === 'pdf') {
+          stage.innerHTML = `<iframe class="dv-preview-pdf" title="${escAttr(it.name)}"></iframe>`;
+          $('iframe', stage).src = url;
+        } else if (TEXT_EXT.has(ext(it.name)) || (it.mime || '').startsWith('text/') ||
+                   ['json','javascript','typescript','css','html','markdown','xml','yaml'].some((t) => (it.mime || '').includes(t))) {
+          if (it.size <= 512 * 1024) {
+            const text = await fetch(url, { credentials: 'same-origin' }).then((r) => r.text());
+            if (current !== it) return;
+            stage.innerHTML = `<pre></pre>`;
+            $('pre', stage).textContent = text;
+          } else {
+            stage.innerHTML = `<p class="msg">${escHtml(dt('textTooLarge'))}</p>`;
+          }
         } else {
-          holder.innerHTML = `<p class="msg">${escHtml(dt('textTooLarge'))}</p>`;
+          stage.innerHTML = `<p class="msg">${escHtml(dt('noPreview'))}</p>`;
         }
-        body.prepend(holder);
-      } else {
-        holder.innerHTML = `<p class="msg">${escHtml(dt('noPreview'))}</p>`;
-        body.prepend(holder);
+      } catch {
+        stage.innerHTML = `<p class="msg">${escHtml(dt('noPreview'))}</p>`;
       }
-    } catch { /* fall through */ }
+    }
 
-    await buildModal(item.name, body, [
-      { label: dt('download'), cls: 'primary', onClick: () => downloadFile(item.path) },
+    const step = (d) => {
+      if (media.length < 2) return;
+      index = (index + d + media.length) % media.length;
+      show(media[index]);
+    };
+    $('.dv-nav.prev', body)?.addEventListener('click', () => step(-1));
+    $('.dv-nav.next', body)?.addEventListener('click', () => step(1));
+    const arrows = (e) => {
+      if (!body.isConnected) return;
+      if (e.target.matches?.('input, textarea, select')) return;
+      if (e.key === 'ArrowLeft') { e.preventDefault(); step(-1); }
+      else if (e.key === 'ArrowRight') { e.preventDefault(); step(1); }
+    };
+    document.addEventListener('keydown', arrows);
+    cleanups.push(() => document.removeEventListener('keydown', arrows));
+
+    const done = buildModal(item.name, body, [
+      { label: dt('download'), cls: 'primary', onClick: () => downloadFile(current.path) },
       { label: dt('close') },
     ]);
+    body.closest('.dv-modal')?.classList.add('dv-modal-preview');
+    show(item);
+    await done;
+    document.removeEventListener('keydown', arrows);
+    stopMedia();
   }
 
   function ext(name) { return (name.split('.').pop() || '').toLowerCase(); }
@@ -768,6 +865,7 @@ export function mountDrive(root) {
 
   return () => {
     alive = false;
+    stopThumbs();
     for (const fn of cleanups) fn();
   };
 }

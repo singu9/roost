@@ -44,6 +44,38 @@ check "attachment saved under /Attachments/" "$(case "$APATH" in /Attachments/at
 curl -s -b $CJ "$B$AURL" -o /tmp/att.back
 check "attachment (1.2 MB, 3 chunks) round-trips via its Drive URL" "$(cmp -s /tmp/att.bin /tmp/att.back && echo same)" same
 check "attachment visible in the Drive listing" "$(curl -s -b $CJ "$B/api/drive/list?path=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1].rsplit('/',1)[0]))" "$APATH")" | grep -q '"att.bin"' && echo yes)" yes
+
+# HTTP Range on Drive file routes (att.bin = 1,200,000 bytes = 3 chunks of 512 KiB)
+hdr() { curl -s -o /dev/null -D - "$@" | tr -d '\r' | tr 'A-Z' 'a-z'; }
+rng() { curl -s -b $CJ -H "Range: $2" "$1" -o /tmp/rng.out -w '%{http_code}'; }
+check "file route advertises Accept-Ranges" "$(hdr -b $CJ "$B$AURL" | grep -c '^accept-ranges: bytes')" 1
+check "file route HEAD -> 200 + full length" "$(hdr -b $CJ -I "$B$AURL" | grep '^content-length:' | awk '{print $2}')" 1200000
+check "range bytes=0-99 -> 206" "$(rng "$B$AURL" 'bytes=0-99')" 206
+check "range bytes=0-99 bytes match" "$(cmp -s /tmp/rng.out <(head -c 100 /tmp/att.bin) && echo same)" same
+check "range Content-Range header" "$(hdr -b $CJ -H 'Range: bytes=0-99' "$B$AURL" | grep '^content-range:' | awk '{print $2" "$3}')" "bytes 0-99/1200000"
+check "range Content-Length header" "$(hdr -b $CJ -H 'Range: bytes=0-99' "$B$AURL" | grep '^content-length:' | awk '{print $2}')" 100
+check "range across chunk boundary -> 206" "$(rng "$B$AURL" 'bytes=524000-525000')" 206
+check "range across chunk boundary bytes match" "$(cmp -s /tmp/rng.out <(tail -c +524001 /tmp/att.bin | head -c 1001) && echo same)" same
+check "range across two boundaries bytes match" "$(rng "$B$AURL" 'bytes=100-1100000' >/dev/null; cmp -s /tmp/rng.out <(tail -c +101 /tmp/att.bin | head -c 1099901) && echo same)" same
+check "suffix range bytes=-500 -> 206" "$(rng "$B$AURL" 'bytes=-500')" 206
+check "suffix range bytes match" "$(cmp -s /tmp/rng.out <(tail -c 500 /tmp/att.bin) && echo same)" same
+check "open range bytes=1048570- -> 206 tail" "$(rng "$B$AURL" 'bytes=1048570-' >/dev/null; cmp -s /tmp/rng.out <(tail -c +1048571 /tmp/att.bin) && echo same)" same
+check "unsatisfiable range -> 416" "$(rng "$B$AURL" 'bytes=5000000-')" 416
+check "416 carries Content-Range bytes */size" "$(hdr -b $CJ -H 'Range: bytes=5000000-' "$B$AURL" | grep '^content-range:' | awk '{print $2" "$3}')" "bytes */1200000"
+check "download route range -> 206 + bytes" "$(rng "$B/api/drive/download?path=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1]))" "$APATH")" 'bytes=600000-600009' ; cmp -s /tmp/rng.out <(tail -c +600001 /tmp/att.bin | head -c 10) && echo ' same')" "206 same"
+check "If-Range with a stale etag -> full 200" "$(curl -s -b $CJ -H 'Range: bytes=0-9' -H 'If-Range: "nope"' "$B$AURL" -o /dev/null -w '%{http_code}')" 200
+printf '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>' > /tmp/x.svg
+SVGURL=$(curl -s -b $CJ -F "file=@/tmp/x.svg;type=image/svg+xml" -F "note_id=$A" $B/api/files | python3 -c 'import sys,json;print(json.load(sys.stdin)["file"]["url"])')
+check "SVG still served as an attachment (octet-stream)" "$(hdr -b $CJ "$B$SVGURL" | grep -E '^content-(type|disposition):' | awk '{print $2}' | tr -d ';' | sort | tr '\n' ' ')" "application/octet-stream attachment "
+check "PDF/media file route frameable by the app only" "$(hdr -b $CJ "$B$AURL" | grep '^x-frame-options:' | awk '{print $2}')" sameorigin
+# Share route: the shared note links the attachment, so /s/<slug>/file/... serves it with ranges.
+V2=$(curl -s -b $CJ $B/api/notes/$A | python3 -c 'import sys,json;print(json.load(sys.stdin)["note"]["version"])')
+curl -s -o /dev/null -b $CJ -XPATCH $B/api/notes/$A -H "$J" -d "{\"content\":\"# Alpha v2\\nsee [[Smoke Beta]] #smoketag\\n[att]($AURL)\",\"base_version\":$V2}"
+SLUG=$(curl -s -b $CJ -XPOST $B/api/shares -H "$J" -d "{\"note_id\":\"$A\"}" | python3 -c 'import sys,json;print(json.load(sys.stdin)["share"]["slug"])')
+SURL="$B/s/$SLUG/file${AURL#/api/drive/file}"
+check "share file route range -> 206" "$(curl -s -H 'Range: bytes=524280-524300' "$SURL" -o /tmp/rng.out -w '%{http_code}')" 206
+check "share file route range bytes match" "$(cmp -s /tmp/rng.out <(tail -c +524281 /tmp/att.bin | head -c 21) && echo same)" same
+check "share file route unsatisfiable -> 416" "$(curl -s -o /dev/null -w '%{http_code}' -H 'Range: bytes=-0' "$SURL")" 416
 check "legacy /api/files/:id is gone" "$(code -b $CJ $B/api/files/abc)" 404
 
 # Drive API
@@ -69,6 +101,11 @@ check "dav MKCOL" "$(code -u "$AU" -XMKCOL $B/dav/DavDir)" 201
 check "dav PUT" "$(code -u "$AU" -T /tmp/att.bin $B/dav/DavDir/blob.bin)" 201
 curl -s -u "$AU" $B/dav/DavDir/blob.bin -o /tmp/dav.back
 check "dav GET round-trips 1.2 MB" "$(cmp -s /tmp/att.bin /tmp/dav.back && echo same)" same
+check "dav GET range across chunk boundary -> 206" "$(curl -s -u "$AU" -H 'Range: bytes=524200-524400' $B/dav/DavDir/blob.bin -o /tmp/rng.out -w '%{http_code}')" 206
+check "dav GET range bytes match" "$(cmp -s /tmp/rng.out <(tail -c +524201 /tmp/att.bin | head -c 201) && echo same)" same
+check "dav GET suffix range bytes match" "$(curl -s -u "$AU" -H 'Range: bytes=-1000' $B/dav/DavDir/blob.bin -o /tmp/rng.out; cmp -s /tmp/rng.out <(tail -c 1000 /tmp/att.bin) && echo same)" same
+check "dav GET invalid range -> 416" "$(curl -s -o /dev/null -w '%{http_code}' -u "$AU" -H 'Range: bytes=1200000-' $B/dav/DavDir/blob.bin)" 416
+check "dav HEAD Accept-Ranges bytes" "$(hdr -u "$AU" -I $B/dav/DavDir/blob.bin | grep -c '^accept-ranges: bytes')" 1
 check "dav PROPFIND folder lists file" "$(curl -s -u "$AU" -XPROPFIND -H 'Depth: 1' $B/dav/DavDir/ | grep -q 'blob.bin' && echo yes)" yes
 check "dav MOVE" "$(code -u "$AU" -XMOVE -H "Destination: $B/dav/DavDir/moved.bin" $B/dav/DavDir/blob.bin)" 201
 check "dav GET moved" "$(code -u "$AU" $B/dav/DavDir/moved.bin)" 200

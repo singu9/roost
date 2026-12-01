@@ -39,7 +39,8 @@ Everything lives in your own Cloudflare account: two D1 databases, two Durable O
 | Folders | New folder; WebDAV `MKCOL` |
 | Browse | Breadcrumbs, grid / list view, filter current folder, sort by name / size / date, storage ring (D1 500 MB free-plan limit) |
 | Actions | Right-click menu: open, download, copy direct link, rename, move to…, copy to…, delete; multi-select (checkbox / Ctrl-click / Ctrl+A) with bulk move and delete; Backspace = up, Delete = delete |
-| Preview | Images, video, audio and text / code files inline |
+| Thumbnails | Grid tiles show real thumbnails for images (png, jpg, gif, webp, avif, bmp, ico; SVG only through `<img>`) and a first-frame thumbnail with a play badge for video (mp4, webm, mov, m4v, ogv); audio gets its own icon; list view shows small thumbnails. Made in the browser (no server-side resizing), only for tiles on screen, kept in memory so folders don't re-download them; images over 15 MB keep their icon. The editor's **Insert from Drive** picker shows them too |
+| Preview | Images full-size with zoom-to-fit (click to zoom), ← / → and arrow buttons to page through the folder's images, videos and audio; video and audio with native controls; PDFs in an embedded viewer; text / Markdown / code as text |
 | WebDAV | `/dav/`: `OPTIONS PROPFIND PROPPATCH GET HEAD PUT MKCOL DELETE MOVE COPY LOCK UNLOCK` (locks are stateless stubs so Finder / iOS / Office treat the share as writable) |
 
 ## Login
@@ -129,7 +130,7 @@ Mount URL: `https://<your-worker>/dav/` — sign in with `ADMIN_USERNAME` / `ADM
 | rclone | `rclone config` → type `webdav`, vendor `other`, URL `https://<your-worker>/dav/` |
 | Cyberduck | Open Connection → WebDAV (HTTPS) |
 
-The Drive tab and WebDAV show the same files. Files over 50 MB are refused (the Worker assembles downloads in memory).
+The Drive tab and WebDAV show the same files. Files over 50 MB are refused.
 
 ## Attachments are Drive files
 
@@ -170,7 +171,11 @@ through the Drive store as a normal Drive file:
 
 D1 is SQLite, so file bytes are stored as BLOB rows of 512 KiB in `chunks` (one storage for Drive files and note
 attachments), far below D1's per-value limit. Drive uploads arrive as 4 MB pieces (8 chunks each) so no request
-exceeds Cloudflare's limits; downloads re-assemble the chunks in order. Folders are explicit rows, so empty folders
+exceeds Cloudflare's limits; downloads stream the chunks in order. Every route that serves file bytes
+(`/api/drive/file/…`, `/api/drive/download`, WebDAV `GET`, `/s/<slug>/file/…`) answers HTTP **Range** requests
+(`206 Partial Content`, `Accept-Ranges: bytes`, `416` for unsatisfiable ranges) by reading only the chunk rows
+the range covers, so video and audio seek and play in Safari. HTML / SVG / XML / JS are always sent as an
+`application/octet-stream` attachment. Folders are explicit rows, so empty folders
 survive sync clients. Writes through WebDAV are staged and swapped in atomically.
 
 ## Local development

@@ -6,7 +6,7 @@ import MarkdownIt from "markdown-it";
 import { getCookie, setCookie } from "hono/cookie";
 import * as store from "./drive/store";
 import { decodeDrivePath, linkedDrivePaths } from "./drive/links";
-import { fileResponse } from "./drive/api";
+import { serveDrivePath } from "./drive/serve";
 
 // Safe server-side markdown renderer for public share pages (html:false → no raw HTML/XSS).
 const shareMd = new MarkdownIt({ html: false, linkify: true, breaks: false });
@@ -301,8 +301,7 @@ publicShareRoutes.get("/:slug/file/*", async (c) => {
   const path = pathname.startsWith(prefix) ? decodeDrivePath(pathname.slice(prefix.length)) : null;
   if (!path || !linkedDrivePaths(share.content).includes(path)) return c.json({ error: "not_found" }, 404);
   try {
-    const { node, bytes } = await store.readFile(c.env.FILES_DB, path);
-    return fileResponse(node, bytes, "private, no-cache");
+    return await serveDrivePath(c.req.raw, c.env.FILES_DB, path, { cacheControl: "private, no-cache" });
   } catch (err) {
     if (err instanceof store.StoreError) return c.json({ error: "not_found" }, 404);
     throw err;

@@ -5,7 +5,7 @@
 //   GET    /api/drive/list      ?path=/            → folder listing
 //   GET    /api/drive/dirs                         → all folders (for move dialog)
 //   GET    /api/drive/usage                        → storage stats
-//   GET    /api/drive/download  ?path=             → file bytes
+//   GET    /api/drive/download  ?path=             → file bytes (Range requests → 206)
 //   GET    /api/drive/file/<path>                  → file bytes at a stable, Markdown-friendly URL
 //                                                    (what notes link to; see ./links.ts)
 //   POST   /api/drive/mkdir     {path}             → create folder
@@ -23,6 +23,7 @@ import { requireAuth } from "../auth";
 import * as store from "./store";
 import { DRIVE_FILE_PREFIX, decodeDrivePath } from "./links";
 import { relinkNotes } from "../attachments";
+import { serveDrivePath } from "./serve";
 
 export const driveRoutes = new Hono<AppEnv>();
 driveRoutes.use("*", requireAuth);
@@ -86,32 +87,11 @@ driveRoutes.get("/usage", async (c) => {
   }
 });
 
-/**
- * Response for a Drive file. SECURITY (from Notetion's attachment handler): never let uploaded
- * HTML/SVG/XML/JS execute in the app origin, which also serves the signed-in notes UI.
- */
-export function fileResponse(node: any, bytes: Uint8Array, cacheControl = "private, no-cache"): Response {
-  const fname = encodeURIComponent(node.name);
-  const mime = String(node.mime || "application/octet-stream");
-  const dangerous = /html|svg|xml|javascript/i.test(mime) || /\.(html?|svg|xml|js|mjs)$/i.test(node.name);
-  return new Response(bytes as Uint8Array<ArrayBuffer>, {
-    headers: {
-      "content-type": dangerous ? "application/octet-stream" : mime,
-      "content-length": String(bytes.byteLength),
-      "content-disposition": `${dangerous ? "attachment" : "inline"}; filename*=UTF-8''${fname}`,
-      "cache-control": cacheControl,
-      etag: `"${node.size}-${node.updated_at}"`,
-      "x-content-type-options": "nosniff",
-    },
-  });
-}
-
 // GET also answers HEAD in Hono.
 driveRoutes.get("/download", async (c) => {
   try {
     const path = store.assertChildPath(c.req.query("path") || "");
-    const { node, bytes } = await store.readFile(c.env.FILES_DB, path);
-    return fileResponse(node, bytes);
+    return await serveDrivePath(c.req.raw, c.env.FILES_DB, path);
   } catch (err) {
     return fail(c, err);
   }
@@ -123,8 +103,7 @@ driveRoutes.get("/file/*", async (c) => {
     const tail = new URL(c.req.url).pathname.slice(DRIVE_FILE_PREFIX.length);
     const path = decodeDrivePath(tail);
     if (!path) return c.json({ error: "Bad path" }, 400);
-    const { node, bytes } = await store.readFile(c.env.FILES_DB, store.assertChildPath(path));
-    return fileResponse(node, bytes);
+    return await serveDrivePath(c.req.raw, c.env.FILES_DB, store.assertChildPath(path));
   } catch (err) {
     return fail(c, err);
   }

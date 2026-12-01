@@ -3,6 +3,9 @@
 // Files are split into CHUNK_SIZE blobs in table `chunks`; metadata in `nodes`.
 // ─────────────────────────────────────────────────────────────────────────────
 
+import { chunkLayoutOk, chunkSpan, sliceInChunk } from './range';
+import type { ByteRange } from './range';
+
 export const CHUNK_SIZE = 512 * 1024; // 512 KiB per D1 row — safely under limits
 const INSERT_BATCH = 8;               // chunks per db.batch() (8 × 512KiB = 4MiB)
 const PARAM_BATCH = 80;               // max bound params per statement (D1 limit: 100)
@@ -13,8 +16,8 @@ const READ_PAGE = 4;                  // chunk rows per SELECT when reading (4 �
 export const CHUNKS_PER_PIECE = 8;
 export const PIECE_MAX = CHUNKS_PER_PIECE * CHUNK_SIZE; // 4 MiB
 
-// Max file size. Pages Functions (free) have 128 MB memory and downloads are
-// assembled in memory, so keep this well below that.
+// Max file size. Workers (free) have 128 MB memory; downloads stream chunk pages
+// (readRangeBody), but WebDAV PUT still buffers the body, so keep this well below that.
 export const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50 MiB
 
 // Rows being written by writeFile/copy live under this (never-listed) parent
@@ -430,7 +433,9 @@ const MIME_MAP: Record<string, string> = {
   webp: 'image/webp', svg: 'image/svg+xml', ico: 'image/x-icon', bmp: 'image/bmp',
   avif: 'image/avif',
   mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', flac: 'audio/flac', m4a: 'audio/mp4',
+  opus: 'audio/ogg', aac: 'audio/aac', oga: 'audio/ogg', weba: 'audio/webm',
   mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', mkv: 'video/x-matroska',
+  m4v: 'video/mp4', ogv: 'video/ogg',
   doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   ppt: 'application/vnd.ms-powerpoint', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
@@ -438,4 +443,42 @@ const MIME_MAP: Record<string, string> = {
 export function guessMime(nameOrPath: unknown): string {
   const ext = (String(nameOrPath).split('.').pop() ?? '').toLowerCase();
   return MIME_MAP[ext] || 'application/octet-stream';
+}
+
+// ── Ranged / streamed read ──────────────────────────────────────────────────
+// Reads only the chunk rows a byte range needs and streams them page by page,
+// so a video seek or a large download never assembles the whole file in memory.
+// When the stored chunks do not have the expected fixed layout (should not
+// happen), falls back to readFile() and slices.
+export async function readRangeBody(db: D1Database, node: any, range: ByteRange): Promise<ReadableStream | Uint8Array> {
+  const size = Number(node.size) || 0;
+  const len = range.end - range.start + 1;
+  if (size === 0 || len <= 0) return new Uint8Array(0);
+  const { first, last } = chunkSpan(range, CHUNK_SIZE);
+  const meta: any = await db.prepare(
+    'SELECT seq, length(data) AS n FROM chunks WHERE node_id = ? AND seq BETWEEN ? AND ? ORDER BY seq'
+  ).bind(node.id, first, last).all();
+  if (!chunkLayoutOk(meta.results, first, last, size, CHUNK_SIZE)) {
+    const { bytes } = await readFile(db, node.path);
+    return bytes.slice(range.start, range.end + 1);
+  }
+  let seq = first;
+  const stream = new ReadableStream({
+    async pull(controller) {
+      if (seq > last) { controller.close(); return; }
+      const hi = Math.min(last, seq + READ_PAGE - 1);
+      const page: any = await db.prepare(
+        'SELECT seq, data FROM chunks WHERE node_id = ? AND seq BETWEEN ? AND ? ORDER BY seq'
+      ).bind(node.id, seq, hi).all();
+      for (const row of page.results) {
+        const part = new Uint8Array(row.data);
+        const [from, to] = sliceInChunk(range, Number(row.seq), part.length, CHUNK_SIZE);
+        if (to > from) controller.enqueue(part.subarray(from, to));
+      }
+      seq = hi + 1;
+      if (seq > last) controller.close();
+    },
+  });
+  const FLS = (globalThis as any).FixedLengthStream;
+  return FLS ? stream.pipeThrough(new FLS(len)) : stream;
 }

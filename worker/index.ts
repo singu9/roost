@@ -34,8 +34,9 @@ app.use("*", async (c, next) => {
   await next();
   c.header("X-Content-Type-Options", "nosniff");
   c.header("Referrer-Policy", "no-referrer");
-  c.header("X-Frame-Options", "DENY");
   const path = c.req.path;
+  // Drive files may be framed by the app itself (the Drive's embedded PDF viewer); everything else: never.
+  c.header("X-Frame-Options", path.startsWith("/api/drive/file/") ? "SAMEORIGIN" : "DENY");
   if (path.startsWith("/api/") || path.startsWith("/oauth") || path.startsWith("/mcp")) {
     c.header("Cache-Control", "no-store"); // authenticated data must never sit in shared/browser caches
   }

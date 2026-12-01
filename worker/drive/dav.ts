@@ -23,6 +23,7 @@ import { adminCredentials, misconfiguredDetail } from '../auth';
 import { safeEqualSecret } from '../util';
 import { loginRetryAfter, recordLoginFailure } from '../ratelimit';
 import { relinkNotes } from '../attachments';
+import { serveFile } from './serve';
 
 const BASE = '/dav';
 
@@ -120,19 +121,8 @@ async function handleGet(request, db, path) {
   if (node.is_folder) {
     return new Response('405 Cannot GET a collection', { status: 405 });
   }
-  const fname = safeEnc(node.name);
-  const headers = {
-    'content-type': node.mime || 'application/octet-stream',
-    'content-length': String(node.size),
-    'content-disposition': `inline; filename*=UTF-8''${fname}`,
-    'accept-ranges': 'none',
-    'last-modified': httpDate(node.updated_at),
-    etag: `"${node.size}-${node.updated_at}"`,
-  };
-  if (request.method === 'HEAD') return new Response(null, { status: 200, headers });
-  const { bytes } = await store.readFile(db, path);
-  headers['content-length'] = String(bytes.byteLength);
-  return new Response(bytes, { status: 200, headers });
+  // Range-aware, and the same safe content types as the Drive API (HTML/SVG never render inline).
+  return await serveFile(request, db, node, { headers: { 'last-modified': httpDate(node.updated_at) } });
 }
 
 async function handlePut(request, db, path) {
@@ -249,7 +239,7 @@ function withCors(res, request, env) {
   r.headers.set('Access-Control-Allow-Headers',
     request.headers.get('Access-Control-Request-Headers') ||
     'Authorization, Depth, Destination, Overwrite, Content-Type, If, Lock-Token, Timeout');
-  r.headers.set('Access-Control-Expose-Headers', 'DAV, Allow, Lock-Token, Content-Length, ETag, Last-Modified');
+  r.headers.set('Access-Control-Expose-Headers', 'DAV, Allow, Lock-Token, Content-Length, Content-Range, Accept-Ranges, ETag, Last-Modified');
   r.headers.set('Vary', 'Origin');
   return r;
 }

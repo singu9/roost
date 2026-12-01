@@ -25,6 +25,25 @@ PNG = bytes.fromhex('89504e470d0a1a0a0000000d4948445200000001000000010806000000'
                     '660000000049454e44ae426082')
 open('/tmp/roost-pic.png', 'wb').write(PNG)
 
+# Media for the thumbnail / preview tests (ffmpeg when available; the video part is skipped otherwise).
+import shutil, subprocess
+HAVE_FFMPEG = shutil.which('ffmpeg') is not None
+MEDIA = []
+if HAVE_FFMPEG:
+    ff = lambda *a: subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', *a], check=True)
+    ff('-f', 'lavfi', '-i', 'testsrc=size=640x400:rate=1', '-frames:v', '1', '/tmp/roost-photo.png')
+    ff('-f', 'lavfi', '-i', 'testsrc2=size=320x240:rate=25', '-t', '2', '-c:v', 'libvpx', '-b:v', '300k', '/tmp/roost-clip.webm')
+    ff('-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', '-c:a', 'libvorbis', '/tmp/roost-tone.ogg')
+    MEDIA = ['/tmp/roost-photo.png', '/tmp/roost-clip.webm', '/tmp/roost-tone.ogg']
+else:
+    import struct, zlib
+    def png(w, h):
+        raw = b''.join(b'\x00' + b''.join(bytes((x * 255 // w, y * 255 // h, 160)) for x in range(w)) for y in range(h))
+        chunk = lambda t, d: struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
+        return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b'')
+    open('/tmp/roost-photo.png', 'wb').write(png(160, 100))
+    MEDIA = ['/tmp/roost-photo.png']
+
 with sync_playwright() as p:
     b = p.chromium.launch()
     ctx = b.new_context(viewport={'width': 1366, 'height': 820}, accept_downloads=True)
@@ -138,6 +157,11 @@ with sync_playwright() as p:
         pg.click('.insert-drive-btn'); pg.wait_for_selector('.drive-picker', timeout=5000)
         pg.click('.drive-picker .crumb[data-crumb="/"]'); pg.wait_for_selector('.drive-picker-row[data-path="/Attachments"]', timeout=5000)
         pg.click('.drive-picker-row[data-path="/Attachments"]'); pg.wait_for_selector(f'.drive-picker-row[data-path="{ATT}/roost-pic.png"]', timeout=5000)
+        try:
+            pg.wait_for_selector(f'.drive-picker-row[data-path="{ATT}/roost-pic.png"] .drive-picker-thumb.has-thumb img.thumb-img', timeout=6000)
+        except Exception:
+            pass
+        ok('drive picker: image rows show a thumbnail', J(f"(()=>{{const i=document.querySelector('.drive-picker-row[data-path=\"{ATT}/roost-pic.png\"] img.thumb-img');return !!i&&i.complete&&i.naturalWidth>0}})()"))
         pg.click(f'.drive-picker-row[data-path="{ATT}/roost-pic.png"]'); pg.wait_for_timeout(800)
         n_img = J(f"[...document.querySelectorAll('{prev} img')].filter(i=>i.complete&&i.naturalWidth>0).length")
         ok('insert from Drive embeds an image (renders in preview)', n_img >= 3, n_img)
@@ -243,6 +267,64 @@ with sync_playwright() as p:
         ok('drive: delete', pg.query_selector('.dv-tile[data-path="/Docs/roost-pic.png"]') is None)
         pg.click('#dv-breadcrumbs a[data-crumb="/"]'); pg.wait_for_timeout(1000)
         ok('drive: breadcrumb home shows moved file', pg.query_selector('.dv-tile[data-path="/renamed.txt"]') is not None)
+
+        # ── Media thumbnails + preview ────────────────────────
+        pg.click('#dv-btn-mkdir'); pg.wait_for_selector('.dv-modal input')
+        pg.fill('.dv-modal input', 'Media'); pg.keyboard.press('Enter'); pg.wait_for_timeout(1000)
+        pg.click('.dv-tile[data-path="/Media"]'); pg.wait_for_timeout(800)
+        pg.set_input_files('#dv-file-input', MEDIA + ['/tmp/roost-pic.png']); pg.wait_for_timeout(3000)
+        pg.wait_for_selector('.dv-tile[data-path="/Media/roost-photo.png"] .dv-ftile.has-thumb img.thumb-img', timeout=10000)
+        thumb = J("(()=>{const i=document.querySelector('.dv-tile[data-path=\"/Media/roost-photo.png\"] img.thumb-img');const r=i.getBoundingClientRect();return {ok:i.complete&&i.naturalWidth>0,w:r.width,h:r.height,fit:getComputedStyle(i).objectFit,src:i.src.slice(0,5)}})()")
+        ok('drive grid: png tile shows a real <img> thumbnail filling the icon area', thumb['ok'] and thumb['w'] > 80 and thumb['h'] > 60 and thumb['fit'] == 'cover', thumb)
+        ok('drive grid: 1x1 png also gets a thumbnail', J("!!document.querySelector('.dv-tile[data-path=\"/Media/roost-pic.png\"] .dv-ftile.has-thumb img.thumb-img')"))
+        if HAVE_FFMPEG:
+            try:
+                pg.wait_for_selector('.dv-tile[data-path="/Media/roost-clip.webm"] .dv-ftile.has-thumb img.thumb-img', timeout=15000)
+            except Exception:
+                pass
+            vt = J("(()=>{const t=document.querySelector('.dv-tile[data-path=\"/Media/roost-clip.webm\"] .dv-ftile');const i=t&&t.querySelector('img.thumb-img');return {thumb:!!i&&i.complete&&i.naturalWidth>0,badge:!!t&&!!t.querySelector('.dv-play-badge')&&getComputedStyle(t.querySelector('.dv-play-badge')).opacity==='1'}})()")
+            ok('drive grid: webm tile shows a first-frame thumbnail with a play badge', vt['thumb'] and vt['badge'], vt)
+            ok('drive grid: audio tile shows the audio icon', J("!!document.querySelector('.dv-tile[data-path=\"/Media/roost-tone.ogg\"] .dv-ftile.g-audio svg') && !document.querySelector('.dv-tile[data-path=\"/Media/roost-tone.ogg\"] img')"))
+        else:
+            ok('SKIP video thumbnail (ffmpeg not installed)', True)
+        pg.mouse.move(700, 700); pg.wait_for_timeout(500)
+        pg.screenshot(path=f'{SHOTS}/roost-thumbs.png')
+        # list view: small thumbnails beside the names
+        pg.click('#dv-btn-view'); pg.wait_for_timeout(1500)
+        ok('drive list: image row has a small thumbnail', J("(()=>{const i=document.querySelector('tr.dv-row[data-path=\"/Media/roost-photo.png\"] img.thumb-img');return !!i&&i.naturalWidth>0&&i.getBoundingClientRect().width<=48})()"))
+        if HAVE_FFMPEG:
+            ok('drive list: video row has a small thumbnail', J("!!document.querySelector('tr.dv-row[data-path=\"/Media/roost-clip.webm\"] img.thumb-img')"))
+        pg.click('#dv-btn-view'); pg.wait_for_timeout(800)
+        # preview: image full-size with prev/next through the folder's media
+        pg.click('.dv-tile[data-path="/Media/roost-photo.png"]'); pg.wait_for_selector('.dv-modal-preview img.dv-preview-img', timeout=5000); pg.wait_for_timeout(800)
+        pv = J("(()=>{const i=document.querySelector('.dv-modal-preview img.dv-preview-img');return {ok:i.complete&&i.naturalWidth===640,w:i.getBoundingClientRect().width}})()")
+        ok('preview: image opens (zoom-to-fit)', pv['ok'] and pv['w'] > 300, pv)
+        ok('preview: prev/next arrows for folder media', pg.query_selector('.dv-modal-preview .dv-nav.next') is not None)
+        if HAVE_FFMPEG:
+            # sorted by name: roost-clip.webm, roost-photo.png, roost-pic.png, roost-tone.ogg → ArrowLeft from photo = clip
+            pg.keyboard.press('ArrowLeft'); pg.wait_for_selector('.dv-modal-preview video', timeout=5000)
+            try:
+                pg.wait_for_function("(()=>{const v=document.querySelector('.dv-modal-preview video');return v&&v.readyState>0})()", timeout=10000)
+            except Exception:
+                pass
+            vs = J("(()=>{const v=document.querySelector('.dv-modal-preview video');return {rs:v.readyState,controls:v.controls,dur:v.duration}})()")
+            ok('preview: video plays with native controls (readyState > 0)', vs['rs'] > 0 and vs['controls'], vs)
+            seek = J("new Promise(r=>{const v=document.querySelector('.dv-modal-preview video');v.pause();v.onseeked=()=>r(v.currentTime);v.currentTime=1.5;setTimeout(()=>r(-1),8000)})")
+            ok('preview: video can seek (Range requests)', seek > 1.0, seek)
+            pg.keyboard.press('ArrowLeft'); pg.wait_for_selector('.dv-modal-preview audio', timeout=5000)
+            au = J("(()=>{const a=document.querySelector('.dv-modal-preview audio');return {controls:a.controls,src:a.getAttribute('src')}})()")
+            ok('preview: audio has controls (arrow keys wrap around the folder media)', au['controls'] and 'roost-tone.ogg' in au['src'], au)
+            pg.click('.dv-modal-preview .dv-nav.next'); pg.wait_for_selector('.dv-modal-preview video', timeout=5000)
+            ok('preview: next arrow button navigates', pg.query_selector('.dv-modal-preview video') is not None)
+        pg.keyboard.press('Escape'); pg.wait_for_timeout(300)
+        # thumbnails are cached: going back into the folder does not re-download them
+        pg.click('#dv-breadcrumbs a[data-crumb="/"]'); pg.wait_for_timeout(800)
+        reqs = []
+        pg.on('request', lambda r: '/api/drive/file/Media/' in r.url and reqs.append(r.url))
+        pg.click('.dv-tile[data-path="/Media"]'); pg.wait_for_timeout(1500)
+        ok('thumbnails cached in memory across navigation', not reqs and J("!!document.querySelector('.dv-tile[data-path=\"/Media/roost-photo.png\"] .dv-ftile.has-thumb')"), reqs)
+        pg.click('#dv-breadcrumbs a[data-crumb="/"]'); pg.wait_for_timeout(800)
+
         # WebDAV sees the same files
         dav = J("fetch('/dav/',{method:'PROPFIND',headers:{Depth:'1'}}).then(r=>r.status)")
         ok('webdav from browser without Basic auth -> 401', dav == 401, dav)

@@ -1,8 +1,9 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import type { DriveItem } from "../api";
 import { t } from "../i18n";
 import { Icon } from "./Icon";
+import { hydrateThumbs, mediaKind, peekThumb, thumbKind } from "../drive/thumbs";
 
 interface Props {
   open: boolean;
@@ -22,6 +23,13 @@ export function DriveFilePicker(props: Props) {
   const [path, setPath] = useState("/");
   const [items, setItems] = useState<DriveItem[] | null>(null);
   const [error, setError] = useState("");
+  const listRef = useRef<HTMLDivElement>(null);
+
+  // Images and videos get real thumbnails (lazy, cached in memory; see ../drive/thumbs.ts).
+  useEffect(() => {
+    if (!items || !listRef.current) return;
+    return hydrateThumbs(listRef.current, (p) => items.find((i) => i.path === p));
+  }, [items]);
 
   useEffect(() => {
     if (!props.open) return;
@@ -66,7 +74,7 @@ export function DriveFilePicker(props: Props) {
             </span>
           ))}
         </div>
-        <div class="drive-picker-list">
+        <div class="drive-picker-list" ref={listRef}>
           {error && <div class="error-box">{error}</div>}
           {!error && items === null && <div class="drive-picker-empty">…</div>}
           {items && items.length === 0 && <div class="drive-picker-empty">{t("drivePickerEmpty")}</div>}
@@ -77,7 +85,7 @@ export function DriveFilePicker(props: Props) {
               data-path={it.path}
               onClick={() => (it.type === "folder" ? setPath(it.path) : props.onPick(it))}
             >
-              <Icon name={it.type === "folder" ? "folder" : "notes"} size={16} />
+              <RowIcon item={it} />
               <span class="name">{it.name}</span>
               {it.type === "file" && <span class="size">{fmtSize(it.size)}</span>}
             </button>
@@ -86,5 +94,24 @@ export function DriveFilePicker(props: Props) {
         <div class="drive-picker-hint">{t("drivePickerHint")}</div>
       </div>
     </div>
+  );
+}
+
+/** Folder / file icon, or a thumbnail holder for images and videos (the icon stays as the fallback). */
+function RowIcon({ item }: { item: DriveItem }) {
+  if (item.type === "folder") return <Icon name="folder" size={16} />;
+  const tk = thumbKind(item);
+  const kind = mediaKind(item);
+  if (!tk) return <span class={`drive-picker-icon kind-${kind || "file"}`}><Icon name="notes" size={16} /></span>;
+  const cached = peekThumb(item);
+  return (
+    <span
+      class={`drive-picker-thumb ${tk === "video" ? "is-video" : ""} ${cached ? "has-thumb" : ""}`}
+      data-thumb-path={item.path}
+      data-thumb-done={cached !== undefined ? "1" : undefined}
+    >
+      <Icon name="notes" size={16} />
+      {cached && <img class="thumb-img" alt="" src={cached} draggable={false} />}
+    </span>
   );
 }
