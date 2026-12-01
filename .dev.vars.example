@@ -1,0 +1,27 @@
+# Cloudflare D1 Database
+# Run: npx wrangler d1 create roost-db
+# Then copy the database_id to wrangler.jsonc
+
+# Admin credentials (session auth for web UI)
+ADMIN_USERNAME=admin
+ADMIN_PASSWORD=notetion-local-dev
+
+# Optional: HTTP Basic auth for WebDAV (/dav/*)
+# If set, WebDAV clients must use these credentials
+# Leave empty to allow unauthenticated WebDAV access (public drive)
+AUTH_USER=
+AUTH_PASSWORD=
+
+# CORS for browser-based WebDAV clients
+DAV_CORS_ORIGINS=*
+
+# Max file upload size (bytes) - 50 MB default
+MAX_FILE_SIZE=52428800
+
+# Backup encryption key for off-site backups (Notetion feature)
+# Generate with: openssl rand -base64 48
+# Losing/rotating this makes saved backup configs unreadable
+BACKUP_ENCRYPTION_KEY=
+
+# Enable MCP/OAuth/API-key endpoints (off by default)
+ENABLE_MCP_OAUTH=false
