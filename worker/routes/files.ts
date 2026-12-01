@@ -24,6 +24,7 @@ function itemDto(row: any) {
     name: row.name,
     path: row.path,
     type: row.is_folder ? 'folder' : 'file',
+    is_folder: row.is_folder ? 1 : 0,
     size: row.size,
     mime: row.mime,
     created_at: row.created_at,

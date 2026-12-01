@@ -5,12 +5,12 @@
 import { Component, h } from 'preact';
 import { useState, useEffect, useRef, useCallback } from 'preact/hooks';
 import { signal, computed, effect } from '@preact/signals';
-import { useApi, showToast, formatDate, FileIcon, Modal, ContextMenu, Avatar, EmptyState, Spinner } from './Shared';
+import { pendingNoteId, useApi, showToast, formatDate, FileIcon, Modal, ContextMenu, Avatar, EmptyState, Spinner } from './Shared';
 
 // CodeMirror imports
 import { EditorView, keymap, lineNumbers, highlightActiveLineGutter, drawSelection, highlightSpecialChars, crosshairCursor, rectangularSelection } from '@codemirror/view';
 import { EditorState, type Extension as CMExtension, Compartment, Transaction } from '@codemirror/state';
-import { basicSetup } from '@codemirror/basic-setup';
+import { basicSetup } from 'codemirror';
 import { markdown } from '@codemirror/lang-markdown';
 import { markdownLanguage } from '@codemirror/lang-markdown';
 import { syntaxHighlighting, defaultHighlightStyle } from '@codemirror/language';
@@ -37,8 +37,11 @@ function debounce<T extends (...args: any[]) => any>(fn: T, ms: number): T {
 // Markdown rendering
 import MarkdownIt from 'markdown-it';
 import Prism from 'prismjs';
-import 'prismjs/components/prism-typescript';
+// Language order matters: each component extends one loaded before it
+import 'prismjs/components/prism-clike';
 import 'prismjs/components/prism-javascript';
+import 'prismjs/components/prism-typescript';
+import 'prismjs/components/prism-c';
 import 'prismjs/components/prism-python';
 import 'prismjs/components/prism-rust';
 import 'prismjs/components/prism-go';
@@ -177,44 +180,83 @@ export function NotesView() {
     };
     window.addEventListener('navigate-notes', handleNavigate as EventListener);
     window.addEventListener('open-note', handleOpenNote as EventListener);
+    if (pendingNoteId.value) { openNote(pendingNoteId.value); pendingNoteId.value = null; }
     return () => {
       window.removeEventListener('navigate-notes', handleNavigate as EventListener);
       window.removeEventListener('open-note', handleOpenNote as EventListener);
     };
   }, []);
 
-  // Debounced save
-  const debouncedSave = useCallback(
-    debounce(async (content: string) => {
-      if (!currentNote || saving) return;
-      setSaving(true);
+  // Autosave. The editor's listener is created once, so everything it needs is
+  // read from refs, never from state captured at mount.
+  const noteRef = useRef<Note | null>(null);
+  useEffect(() => { noteRef.current = currentNote; }, [currentNote]);
+  const loadingDocRef = useRef(false);   // true while we load text into the editor
+  const saveTimer = useRef<any>(null);
+  const pending = useRef<string | null>(null);
+  const inflight = useRef(false);
+
+  const flushSave = async (): Promise<void> => {
+    const note = noteRef.current;
+    const content = pending.current;
+    if (!note || content === null || inflight.current) return;
+    pending.current = null;
+    inflight.current = true;
+    setSaving(true);
+    try {
+      const patch = (version: number) => request(`/api/notes/${note.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ content, base_version: version }),
+      });
+      let updated;
       try {
-        const updated = await request(`/api/notes/${currentNote.id}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ content, base_version: currentNote.version }),
-        });
-        setCurrentNote(updated.note);
-        // Update in list
-        setNotesList(prev => prev.map(n => n.id === currentNote.id ? updated.note : n));
+        updated = await patch(note.version);
       } catch (err: any) {
-        if (err.message !== 'Version conflict') showToast('error', err.message);
-      } finally {
-        setSaving(false);
+        if (err.message !== 'Version conflict') throw err;
+        // Single user: the editor holds the newest text, so retry on the latest version
+        const fresh = await request(`/api/notes/${note.id}`);
+        updated = await patch(fresh.note.version);
       }
-    }, 1000),
-    [currentNote, request, saving]
-  );
+      if (noteRef.current?.id === note.id) {
+        noteRef.current = updated.note;
+        setCurrentNote(updated.note);
+      }
+      setNotesList(prev => prev.map(n => n.id === note.id ? updated.note : n));
+    } catch (err: any) {
+      showToast('error', `Save failed: ${err.message}`);
+    } finally {
+      inflight.current = false;
+      setSaving(false);
+      if (pending.current !== null) flushSave();
+    }
+  };
+
+  const debouncedSave = (content: string) => {
+    if (loadingDocRef.current) return;
+    pending.current = content;
+    clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(flushSave, 800);
+  };
+
+  /** Replace the editor text without triggering a save. */
+  const setEditorText = (text: string) => {
+    const v = editorViewRef.current;
+    if (!v) return;
+    loadingDocRef.current = true;
+    v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: text } });
+    loadingDocRef.current = false;
+  };
 
   // Open note
   const openNote = async (id: string) => {
     try {
+      // Save any unsaved typing on the note we're leaving
+      clearTimeout(saveTimer.current);
+      await flushSave();
       const data = await request(`/api/notes/${id}`);
+      noteRef.current = data.note;
       setCurrentNote(data.note);
-      if (editorViewRef.current) {
-        editorViewRef.current.dispatch({
-          changes: { from: 0, to: editorViewRef.current.state.doc.length, insert: data.note.content }
-        });
-      }
+      setEditorText(data.note.content || '');
     } catch (err: any) {
       showToast('error', err.message);
     }
@@ -244,8 +286,11 @@ export function NotesView() {
       await request(`/api/notes/${id}`, { method: 'DELETE' });
       setNotesList(prev => prev.filter(n => n.id !== id));
       if (currentNote?.id === id) {
+        clearTimeout(saveTimer.current);
+        pending.current = null;
+        noteRef.current = null;
         setCurrentNote(null);
-        editorViewRef.current?.dispatch({ changes: { from: 0, to: editorViewRef.current.state.doc.length, insert: '' } });
+        setEditorText('');
       }
       showToast('success', 'Moved to trash');
     } catch (err: any) {
@@ -390,12 +435,12 @@ export function NotesView() {
               <button class={`btn btn-sm ${currentNote.favorite ? 'btn-primary' : 'btn-secondary'}`} onClick={() => toggleFlag('favorite')} title="Favorite">⭐</button>
               <button class={`btn btn-sm ${currentNote.pinned ? 'btn-primary' : 'btn-secondary'}`} onClick={() => toggleFlag('pinned')} title="Pin">📌</button>
               <button class={`btn btn-sm ${currentNote.archived ? 'btn-primary' : 'btn-secondary'}`} onClick={() => toggleFlag('archived')} title="Archive">📦</button>
-              <div style={{ width: 1, background: 'var(--border-color)', margin: '0 8px' }} />
+              <div style={{ width: '1px', background: 'var(--border-color)', margin: '0 8px' }} />
               <button class="btn btn-secondary btn-sm" onClick={() => setShowMoveDialog(true)}>📁 Move</button>
               <button class="btn btn-danger btn-sm" onClick={() => deleteNote(currentNote.id)}>🗑️</button>
             </>
           )}
-          <div style={{ width: 1, background: 'var(--border-color)', margin: '0 8px' }} />
+          <div style={{ width: '1px', background: 'var(--border-color)', margin: '0 8px' }} />
           <button class="btn btn-primary" onClick={() => setShowNewNote(true)}>+ New Note</button>
         </div>
       </div>
@@ -423,7 +468,7 @@ export function NotesView() {
                     <button
                       class={`tree-item-content ${currentNote?.id === note.id ? 'selected' : ''}`}
                       onClick={() => openNote(note.id)}
-                      style={{ width: '100%', justifyContent: 'flex-start', padding: '8px 12px' }}
+                      style={{ width: '100%', justifyContent: 'flex-start', textAlign: 'left', gap: '10px', padding: '8px 12px' }}
                     >
                       <span>{note.favorite ? '⭐' : note.pinned ? '📌' : '📝'}</span>
                       <div style={{ flex: 1, minWidth: 0 }}>
@@ -469,13 +514,11 @@ export function NotesView() {
           {/* Preview pane */}
           {viewMode !== 'edit' && (
             <div
-              class="glass"
+              class="md-preview"
               style={{
                 flex: viewMode === 'split' ? 1 : 0,
                 overflow: 'auto',
                 padding: '24px 32px',
-                background: 'white',
-                color: '#1a1a24',
                 minWidth: 0,
               }}
               ref={previewRef}

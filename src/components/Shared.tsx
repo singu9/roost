@@ -193,7 +193,7 @@ export function Dropdown({ trigger, items }: DropdownProps) {
 // ── Loading Spinner ──────────────────────────────────────────────────────────
 export function Spinner({ size = 20 }: { size?: number }) {
   return (
-    <div class="spinner" style={{ width: size, height: size }} aria-label="Loading" />
+    <div class="spinner" style={{ width: `${size}px`, height: `${size}px` }} aria-label="Loading" />
   );
 }
 
@@ -232,14 +232,15 @@ export function Avatar({ name, size = 32 }: { name: string; size?: number }) {
   return (
     <div
       style={{
-        width: size,
-        height: size,
+        flexShrink: 0,
+        width: `${size}px`,
+        height: `${size}px`,
         borderRadius: '50%',
         background: `hsl(${hue}, 60%, 40%)`,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        fontSize: size * 0.4,
+        fontSize: `${Math.round(size * 0.4)}px`,
         fontWeight: 600,
         color: 'white',
       }}
@@ -307,3 +308,6 @@ export function useApi() {
 
   return { request };
 }
+
+/** A note to open once the Notes view is showing (set by search). */
+export const pendingNoteId = signal<string | null>(null);

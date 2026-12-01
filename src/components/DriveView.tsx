@@ -32,6 +32,7 @@ export function DriveView() {
       const data = await request(`/api/files?path=${encodeURIComponent(path)}`);
       setItems(data.items || []);
       setCurrentPath(path);
+      window.dispatchEvent(new CustomEvent('drive-changed'));
     } catch (err: any) {
       showToast('error', err.message);
     } finally {
@@ -307,12 +308,12 @@ export function DriveView() {
             <input type="file" ref={fileInputRef} multiple onChange={e => { const target = e.target as HTMLInputElement; if (target.files) handleUpload(target.files); }} style={{ display: 'none' }} />
           </label>
           <button class="btn btn-secondary btn-sm" onClick={handleCreateFolder}>📁 New Folder</button>
-          <div style={{ width: 1, background: 'var(--border-color)', margin: '0 8px' }} />
+          <div style={{ width: '1px', background: 'var(--border-color)', margin: '0 8px' }} />
           <button class={`btn btn-sm ${viewMode === 'grid' ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setViewMode('grid')} title="Grid view">⊞</button>
           <button class={`btn btn-sm ${viewMode === 'list' ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setViewMode('list')} title="List view">☰</button>
           {selected.size > 0 && (
             <>
-              <div style={{ width: 1, background: 'var(--border-color)', margin: '0 8px' }} />
+              <div style={{ width: '1px', background: 'var(--border-color)', margin: '0 8px' }} />
               <button class="btn btn-danger btn-sm" onClick={() => handleDelete(Array.from(selected))}>🗑️ Delete ({selected.size})</button>
             </>
           )}
@@ -357,7 +358,7 @@ export function DriveView() {
                 selected={selected.has(item.path)}
                 onClick={() => toggleSelect(item.path)}
                 onDblClick={() => item.is_folder ? navigateTo(item.path) : handlePreview(item)}
-                onContextMenu={openContextMenu}
+                onContextMenu={(e: MouseEvent) => openContextMenu(e, item)}
                 onDownload={handleDownload}
                 onRename={() => setRenameItem({ item, name: item.name })}
               />
@@ -372,7 +373,7 @@ export function DriveView() {
                 selected={selected.has(item.path)}
                 onClick={() => toggleSelect(item.path)}
                 onDblClick={() => item.is_folder ? navigateTo(item.path) : handlePreview(item)}
-                onContextMenu={openContextMenu}
+                onContextMenu={(e: MouseEvent) => openContextMenu(e, item)}
               />
             ))}
           </div>
@@ -411,12 +412,12 @@ export function DriveView() {
 }
 
 // ── File Grid Item ──────────────────────────────────────────────────────────
-function FileGridItem({ item, selected, onClick, onDoubleClick, onContextMenu, onDownload, onRename }: any) {
+function FileGridItem({ item, selected, onClick, onDblClick, onContextMenu, onDownload, onRename }: any) {
   return (
     <div
       class={`file-item ${selected ? 'selected' : ''}`}
       onClick={onClick}
-      onDblClick={onDoubleClick}
+      onDblClick={onDblClick}
       onContextMenu={onContextMenu}
       style={{ flexDirection: 'column', alignItems: 'flex-start', padding: '12px' }}
     >
@@ -438,12 +439,12 @@ function FileGridItem({ item, selected, onClick, onDoubleClick, onContextMenu, o
 }
 
 // ── File List Item ──────────────────────────────────────────────────────────
-function FileListItem({ item, selected, onClick, onDoubleClick, onContextMenu }: any) {
+function FileListItem({ item, selected, onClick, onDblClick, onContextMenu }: any) {
   return (
     <div
       class={`file-item ${selected ? 'selected' : ''}`}
       onClick={onClick}
-      onDblClick={onDoubleClick}
+      onDblClick={onDblClick}
       onContextMenu={onContextMenu}
     >
       <div class="file-icon">{FileIcon({ mime: item.mime, isFolder: item.is_folder, name: item.name })}</div>

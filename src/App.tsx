@@ -6,7 +6,7 @@ import { Component, h } from 'preact';
 import { useState, useEffect, useCallback, useRef } from 'preact/hooks';
 import { signal, computed, effect } from '@preact/signals';
 import { auth } from './main';
-import { ToastContainer, Modal, Spinner, Avatar, formatDate, FileIcon, useApi, EmptyState } from './components/Shared';
+import { pendingNoteId, ToastContainer, Modal, Spinner, Avatar, formatDate, FileIcon, useApi, EmptyState } from './components/Shared';
 import { DriveView } from './components/DriveView';
 import { NotesView } from './components/NotesView';
 
@@ -17,6 +17,12 @@ export function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showLogin, setShowLogin] = useState(false);
   const { request } = useApi();
+
+  useEffect(() => {
+    const onSwitch = (e: CustomEvent) => setActiveTab(e.detail.tab);
+    window.addEventListener('switch-tab', onSwitch as EventListener);
+    return () => window.removeEventListener('switch-tab', onSwitch as EventListener);
+  }, []);
 
   // Check auth state
   useEffect(() => {
@@ -32,17 +38,19 @@ export function App() {
 
   const handleLogin = async (username: string, password: string) => {
     try {
-      await request('/api/auth/login', {
+      const data = await request('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify({ username, password }),
       });
+      auth.value = { account: data.account, loading: false };
     } catch (err: any) {
       alert(err.message);
     }
   };
 
   const handleLogout = async () => {
-    await request('/api/auth/logout', { method: 'POST' });
+    try { await request('/api/auth/logout', { method: 'POST' }); } catch {}
+    auth.value = { account: null, loading: false };
   };
 
   if (auth.value.loading) {
@@ -70,7 +78,7 @@ export function App() {
             ☰
           </button>
           <h1 style={{ fontSize: '18px', fontWeight: '700', background: 'linear-gradient(135deg, var(--accent), #00b8d4)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent' }}>
-            Kite Agent
+            Roost
           </h1>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -84,6 +92,7 @@ export function App() {
         </div>
       </header>
 
+      <div class="app-body">
       <div class={`sidebar-overlay ${sidebarOpen ? 'open' : ''}`} onClick={() => setSidebarOpen(false)} />
       <aside class={`sidebar ${sidebarOpen ? 'open' : ''}`} role="complementary" aria-label="Sidebar">
         {activeTab === 'drive' && <DriveSidebar />}
@@ -104,6 +113,7 @@ export function App() {
           {activeTab === 'search' && <SearchView />}
         </div>
       </main>
+      </div>
     </div>
   );
 }
@@ -131,8 +141,8 @@ function LoginCard({ onLogin }: { onLogin: (u: string, p: string) => void }) {
   return (
     <div class="glass login-card" style={{ maxWidth: '400px', width: '100%' }}>
       <div class="login-header">
-        <div class="login-logo">🪁</div>
-        <h2 class="login-title">Kite Agent</h2>
+        <div class="login-logo">🪺</div>
+        <h2 class="login-title">Roost</h2>
         <p class="login-subtitle">Unified Drive + Notepad on Cloudflare</p>
       </div>
       <form onSubmit={handleSubmit} class="login-form">
@@ -161,6 +171,10 @@ function DriveSidebar() {
 
   useEffect(() => {
     loadFolders();
+    // Refresh whenever the drive view reloads (new folder, move, delete, upload)
+    const onChange = () => loadFolders();
+    window.addEventListener('drive-changed', onChange);
+    return () => window.removeEventListener('drive-changed', onChange);
   }, []);
 
   const loadFolders = async () => {
@@ -308,7 +322,9 @@ function SearchSidebar() {
   };
 
   const handleOpenNote = (id: string) => {
-    window.dispatchEvent(new CustomEvent('open-note', { detail: { id } }));
+    // Switch to Notes; NotesView picks up the pending note when it mounts
+    pendingNoteId.value = id;
+    window.dispatchEvent(new CustomEvent('switch-tab', { detail: { tab: 'notes' } }));
   };
 
   return (
@@ -319,7 +335,7 @@ function SearchSidebar() {
           type="search"
           placeholder="Search notes..."
           value={query}
-          onChange={(e: Event) => handleSearch((e.target as HTMLInputElement).value)}
+          onInput={(e: Event) => handleSearch((e.target as HTMLInputElement).value)}
           autoFocus
         />
       </div>
