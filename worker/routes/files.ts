@@ -5,7 +5,7 @@
 import { Hono } from 'hono';
 import type { AppEnv } from '../lib/auth';
 import { requireAuth } from '../lib/auth';
-import { Store, MAX_FILE_SIZE, StoreError } from '../lib/store';
+import { DriveStore, MAX_FILE_SIZE, StoreError } from '../lib/drive';
 import { normPath, assertChildPath, parentOf, baseName } from '../lib/util';
 
 export const filesRoutes = new Hono<AppEnv>();
@@ -33,7 +33,7 @@ function itemDto(row: any) {
 
 // ── GET /api/files?path= — folder listing ───────────────────────────────────
 filesRoutes.get('/', async (c) => {
-  const store = new Store(c.env.DB, c.get('account').id);
+  const store = new DriveStore(c.env.FILES_DB);
   const path = normPath(c.req.query('path') || '/');
   const node = await store.getNode(path);
   if (!node) return json({ error: 'Folder not found' }, 404);
@@ -44,19 +44,19 @@ filesRoutes.get('/', async (c) => {
 
 // ── GET /api/files/dirs — all folders (for move dialog) ─────────────────────
 filesRoutes.get('/dirs', async (c) => {
-  const store = new Store(c.env.DB, c.get('account').id);
-  return json({ folders: await store.listAllDavFolders() });
+  const store = new DriveStore(c.env.FILES_DB);
+  return json({ folders: await store.listAllFolders() });
 });
 
 // ── GET /api/files/usage — storage stats ────────────────────────────────────
 filesRoutes.get('/usage', async (c) => {
-  const store = new Store(c.env.DB, c.get('account').id);
+  const store = new DriveStore(c.env.FILES_DB);
   return json(await store.getUsage());
 });
 
 // ── GET /api/files/download?path= — file download ───────────────────────────
 filesRoutes.get('/download', async (c) => {
-  const store = new Store(c.env.DB, c.get('account').id);
+  const store = new DriveStore(c.env.FILES_DB);
   const path = assertChildPath(c.req.query('path') || '');
   try {
     const { node, bytes } = await store.readFile(path);
@@ -78,7 +78,7 @@ filesRoutes.get('/download', async (c) => {
 
 // ── POST /api/files/mkdir — create folder ───────────────────────────────────
 filesRoutes.post('/mkdir', async (c) => {
-  const store = new Store(c.env.DB, c.get('account').id);
+  const store = new DriveStore(c.env.FILES_DB);
   const body = await c.req.json().catch(() => ({}));
   const path = assertChildPath(body.path);
   try {
@@ -92,7 +92,7 @@ filesRoutes.post('/mkdir', async (c) => {
 
 // ── POST /api/files/upload-init — begin chunked upload ──────────────────────
 filesRoutes.post('/upload-init', async (c) => {
-  const store = new Store(c.env.DB, c.get('account').id);
+  const store = new DriveStore(c.env.FILES_DB);
   const body = await c.req.json().catch(() => ({}));
   const path = assertChildPath(body.path);
   const size = Number(body.size) || 0;
@@ -108,7 +108,7 @@ filesRoutes.post('/upload-init', async (c) => {
 
 // ── POST /api/files/upload-piece?id=&seq= — store one chunk ─────────────────
 filesRoutes.post('/upload-piece', async (c) => {
-  const store = new Store(c.env.DB, c.get('account').id);
+  const store = new DriveStore(c.env.FILES_DB);
   const id = Number(c.req.query('id'));
   const seq = Number(c.req.query('seq'));
   if (!Number.isInteger(id) || !Number.isInteger(seq)) {
@@ -127,7 +127,7 @@ filesRoutes.post('/upload-piece', async (c) => {
 
 // ── POST /api/files/upload-finish — verify + finalize ───────────────────────
 filesRoutes.post('/upload-finish', async (c) => {
-  const store = new Store(c.env.DB, c.get('account').id);
+  const store = new DriveStore(c.env.FILES_DB);
   const body = await c.req.json().catch(() => ({}));
   const id = Number(body.id);
   const size = Number(body.size) || 0;
@@ -144,7 +144,7 @@ filesRoutes.post('/upload-finish', async (c) => {
 
 // ── POST /api/files/delete — delete file/folder ─────────────────────────────
 filesRoutes.post('/delete', async (c) => {
-  const store = new Store(c.env.DB, c.get('account').id);
+  const store = new DriveStore(c.env.FILES_DB);
   const body = await c.req.json().catch(() => ({}));
   const path = assertChildPath(body.path);
   try {
@@ -158,7 +158,7 @@ filesRoutes.post('/delete', async (c) => {
 
 // ── POST /api/files/move — move/rename ──────────────────────────────────────
 filesRoutes.post('/move', async (c) => {
-  const store = new Store(c.env.DB, c.get('account').id);
+  const store = new DriveStore(c.env.FILES_DB);
   const body = await c.req.json().catch(() => ({}));
   const from = normPath(body.from);
   const to = normPath(body.to);
@@ -176,7 +176,7 @@ filesRoutes.post('/move', async (c) => {
 
 // ── POST /api/files/copy — copy ─────────────────────────────────────────────
 filesRoutes.post('/copy', async (c) => {
-  const store = new Store(c.env.DB, c.get('account').id);
+  const store = new DriveStore(c.env.FILES_DB);
   const body = await c.req.json().catch(() => ({}));
   const from = normPath(body.from);
   const to = normPath(body.to);

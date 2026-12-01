@@ -1,6 +1,6 @@
-# Cloudflare D1 Database
-# Run: npx wrangler d1 create roost-db
-# Then copy the database_id to wrangler.jsonc
+# Cloudflare D1 databases (two)
+# Run: npx wrangler d1 create roost-notes && npx wrangler d1 create roost-files
+# Then copy both database_ids to wrangler.jsonc
 
 # Login for both the web UI and WebDAV (/dav)
 ADMIN_USERNAME=admin

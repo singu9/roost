@@ -141,7 +141,7 @@ export function NotesView() {
 
   const loadFolders = async () => {
     try {
-      const data = await request('/api/folders?flat=true&dav=false');
+      const data = await request('/api/folders?flat=true');
       setFolders(data.folders || []);
     } catch (err) {
       console.error('Failed to load folders:', err);

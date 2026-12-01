@@ -165,8 +165,11 @@ function DriveSidebar() {
 
   const loadFolders = async () => {
     try {
-      const data = await request('/api/folders?flat=true&dav=true');
-      setFolders(data.folders || []);
+      // Drive folders live in the roost-files database; /api/files/dirs lists their paths
+      const data = await request('/api/files/dirs');
+      setFolders((data.folders || [])
+        .filter((p: string) => p !== '/')
+        .map((p: string) => ({ id: p, path: p, name: p.split('/').pop() })));
     } catch (err) {
       console.error('Failed to load folders:', err);
     } finally {
@@ -178,9 +181,9 @@ function DriveSidebar() {
     const name = prompt('Folder name:');
     if (!name) return;
     try {
-      await request('/api/folders', {
+      await request('/api/files/mkdir', {
         method: 'POST',
-        body: JSON.stringify({ name, is_dav: true }),
+        body: JSON.stringify({ path: '/' + name }),
       });
       loadFolders();
     } catch (err: any) {
@@ -230,7 +233,7 @@ function NotesSidebar() {
 
   const loadFolders = async () => {
     try {
-      const data = await request('/api/folders?flat=true&dav=false');
+      const data = await request('/api/folders?flat=true');
       setFolders(data.folders || []);
     } catch (err) {
       console.error('Failed to load folders:', err);
@@ -245,7 +248,7 @@ function NotesSidebar() {
     try {
       await request('/api/folders', {
         method: 'POST',
-        body: JSON.stringify({ name, is_dav: false }),
+        body: JSON.stringify({ name }),
       });
       loadFolders();
     } catch (err: any) {

@@ -25,7 +25,8 @@ export interface Session {
 }
 
 export interface Env {
-  DB: D1Database;
+  DB: D1Database;        // roost-notes: accounts, sessions, settings, notes
+  FILES_DB: D1Database;  // roost-files: drive nodes + chunks
   ADMIN_USERNAME: string;
   ADMIN_PASSWORD: string;
   BACKUP_ENCRYPTION_KEY?: string;
@@ -242,8 +243,6 @@ export async function ensureAdminAccount(db: D1Database, env: Env): Promise<Acco
          ON CONFLICT(account_id, key) DO UPDATE SET value = ?2, updated_at = ?3`
       ).bind(existing.id, newHash, now()).run();
     }
-    // Ensure root folder exists
-    await ensureRootFolder(db, existing.id);
     return existing;
   }
   const id = newId();
@@ -258,21 +257,7 @@ export async function ensureAdminAccount(db: D1Database, env: Env): Promise<Acco
     `INSERT INTO settings (account_id, key, value, updated_at)
        VALUES (?1, 'password_hash', ?2, ?3)`
   ).bind(id, passwordHash, t).run();
-  // Create root folder
-  await ensureRootFolder(db, id);
   return { id, username: env.ADMIN_USERNAME, role: 'admin', created_at: t, last_login_at: null };
-}
-
-async function ensureRootFolder(db: D1Database, accountId: string): Promise<void> {
-  const existing = await db.prepare(`SELECT id FROM folders WHERE account_id = ?1 AND path = '/'`).bind(accountId).first();
-  if (!existing) {
-    const folderId = newId();
-    const t = now();
-    await db.prepare(
-      `INSERT INTO folders (id, account_id, parent_id, name, path, is_dav, created_at, updated_at)
-         VALUES (?1, ?2, NULL, '/', '/', 1, ?3, ?4)`
-    ).bind(folderId, accountId, t, t).run();
-  }
 }
 
 // Get admin account without re-hashing password (for WebDAV middleware)
@@ -282,8 +267,6 @@ export async function getAdminAccount(db: D1Database, env: Env): Promise<Account
     // Fall back to ensureAdminAccount which will create it (and hash password once)
     return ensureAdminAccount(db, env);
   }
-  // Ensure root folder exists
-  await ensureRootFolder(db, existing.id);
   return existing;
 }
 

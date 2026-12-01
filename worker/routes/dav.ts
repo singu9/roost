@@ -5,7 +5,7 @@
 import { Hono } from 'hono';
 import type { AppEnv } from '../lib/auth';
 import { checkBasicAuth, unauthorizedResponse, getAdminAccount } from '../lib/auth';
-import { Store, CHUNK_SIZE, CHUNKS_PER_PIECE, PIECE_MAX, MAX_FILE_SIZE, StoreError } from '../lib/store';
+import { DriveStore, CHUNK_SIZE, CHUNKS_PER_PIECE, PIECE_MAX, MAX_FILE_SIZE, StoreError } from '../lib/drive';
 import { normPath, parentOf, baseName, joinPath, assertChildPath } from '../lib/util';
 
 export const davRoutes = new Hono<AppEnv>();
@@ -89,7 +89,7 @@ function davHandler(method: string, path: string, handler: (c: any) => Promise<R
 
 // ── PROPFIND ────────────────────────────────────────────────────────────────
 davHandler('PROPFIND', '/*', async (c) => {
-  const store = new Store(c.env.DB, c.get('account')!.id);
+  const store = new DriveStore(c.env.FILES_DB);
   // Strip /dav prefix from path
   const rawPath = c.req.path;
   const path = normPath(rawPath.replace(/^\/dav/, '') || '/');
@@ -120,7 +120,7 @@ davHandler('PROPFIND', '/*', async (c) => {
 
 // ── GET ───────────────────────────────────────────────────────────────────
 davHandler('GET', '/*', async (c) => {
-  const store = new Store(c.env.DB, c.get('account')!.id);
+  const store = new DriveStore(c.env.FILES_DB);
   const path = normPath(c.req.path.replace(/^\/dav/, '') || '/');
   try {
     const { node, bytes } = await store.readFile(path);
@@ -143,7 +143,7 @@ davHandler('GET', '/*', async (c) => {
 
 // ── HEAD ────────────────────────────────────────────────────────────────────
 davHandler('HEAD', '/*', async (c) => {
-  const store = new Store(c.env.DB, c.get('account')!.id);
+  const store = new DriveStore(c.env.FILES_DB);
   const path = normPath(c.req.path.replace(/^\/dav/, '') || '/');
   try {
     const node = await store.getNode(path);
@@ -165,7 +165,7 @@ davHandler('HEAD', '/*', async (c) => {
 // ── PUT (upload) — chunked via upload-init/upload-piece/upload-finish ───────
 // For WebDAV clients that send full file in one PUT, we stream to chunks
 davHandler('PUT', '/*', async (c) => {
-  const store = new Store(c.env.DB, c.get('account')!.id);
+  const store = new DriveStore(c.env.FILES_DB);
   const path = normPath(c.req.path.replace(/^\/dav/, '') || '/');
   if (path === '/') return davError(405, 'Cannot write to root');
 
@@ -210,7 +210,7 @@ davHandler('PUT', '/*', async (c) => {
 
 // ── MKCOL (create folder) ───────────────────────────────────────────────────
 davHandler('MKCOL', '/*', async (c) => {
-  const store = new Store(c.env.DB, c.get('account')!.id);
+  const store = new DriveStore(c.env.FILES_DB);
   const path = normPath(c.req.path.replace(/^\/dav/, '') || '/');
   if (path === '/') return davError(405, 'Cannot create root');
   try {
@@ -224,7 +224,7 @@ davHandler('MKCOL', '/*', async (c) => {
 
 // ── DELETE ──────────────────────────────────────────────────────────────────
 davHandler('DELETE', '/*', async (c) => {
-  const store = new Store(c.env.DB, c.get('account')!.id);
+  const store = new DriveStore(c.env.FILES_DB);
   const path = normPath(c.req.path.replace(/^\/dav/, '') || '/');
   if (path === '/') return davError(405, 'Cannot delete root');
   try {
@@ -238,7 +238,7 @@ davHandler('DELETE', '/*', async (c) => {
 
 // ── MOVE ────────────────────────────────────────────────────────────────────
 davHandler('MOVE', '/*', async (c) => {
-  const store = new Store(c.env.DB, c.get('account')!.id);
+  const store = new DriveStore(c.env.FILES_DB);
   const fromPath = normPath(c.req.path.replace(/^\/dav/, '') || '/');
   const destHeader = c.req.header('Destination');
   const overwrite = c.req.header('Overwrite') !== 'F';
@@ -272,7 +272,7 @@ davHandler('MOVE', '/*', async (c) => {
 
 // ── COPY ────────────────────────────────────────────────────────────────────
 davHandler('COPY', '/*', async (c) => {
-  const store = new Store(c.env.DB, c.get('account')!.id);
+  const store = new DriveStore(c.env.FILES_DB);
   const fromPath = normPath(c.req.path.replace(/^\/dav/, '') || '/');
   const destHeader = c.req.header('Destination');
   const overwrite = c.req.header('Overwrite') !== 'F';

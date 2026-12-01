@@ -21,12 +21,10 @@ function json(data: any, status = 200) {
 foldersRoutes.get('/', async (c) => {
   const store = new Store(c.env.DB, c.get('account').id);
   const flat = c.req.query('flat') === 'true';
-  const isDav = c.req.query('dav') !== 'false'; // default true for drive view
 
   if (flat) {
     let sql = 'SELECT * FROM folders WHERE account_id = ?1';
     const params: any[] = [c.get('account').id];
-    if (isDav) { sql += ' AND is_dav = 1'; }
     sql += ' ORDER BY path';
     const { results } = await c.env.DB.prepare(sql).bind(...params).all();
     return json({ folders: results ?? [] });
@@ -34,13 +32,13 @@ foldersRoutes.get('/', async (c) => {
 
   // Tree structure
   const { results: roots } = await c.env.DB.prepare(
-    'SELECT * FROM folders WHERE account_id = ?1 AND parent_id IS NULL' + (isDav ? ' AND is_dav = 1' : '') + ' ORDER BY sort_order, name'
-  ).bind(c.get('account').id).all<{ id: string; name: string; path: string; parent_id: string | null; is_dav: number; sort_order: number; created_at: number; updated_at: number; account_id: string }>();
+    'SELECT * FROM folders WHERE account_id = ?1 AND parent_id IS NULL' + ' ORDER BY sort_order, name'
+  ).bind(c.get('account').id).all<{ id: string; name: string; path: string; parent_id: string | null; sort_order: number; created_at: number; updated_at: number; account_id: string }>();
 
   async function buildTree(parentId: string | null): Promise<any[]> {
     const { results } = await c.env.DB.prepare(
-      'SELECT * FROM folders WHERE account_id = ?1 AND parent_id = ?2' + (isDav ? ' AND is_dav = 1' : '') + ' ORDER BY sort_order, name'
-    ).bind(c.get('account').id, parentId).all<{ id: string; name: string; path: string; parent_id: string | null; is_dav: number; sort_order: number; created_at: number; updated_at: number; account_id: string }>();
+      'SELECT * FROM folders WHERE account_id = ?1 AND parent_id = ?2' + ' ORDER BY sort_order, name'
+    ).bind(c.get('account').id, parentId).all<{ id: string; name: string; path: string; parent_id: string | null; sort_order: number; created_at: number; updated_at: number; account_id: string }>();
     const tree = [];
     for (const folder of results ?? []) {
       tree.push({ ...folder, children: await buildTree(folder.id) });
@@ -67,7 +65,7 @@ foldersRoutes.get('/:id', async (c) => {
 foldersRoutes.post('/', async (c) => {
   const store = new Store(c.env.DB, c.get('account').id);
   const body = await c.req.json().catch(() => ({}));
-  const { name, parent_id, is_dav = true } = body;
+  const { name, parent_id } = body;
   if (!name) return json({ error: 'Name required' }, 400);
 
   let path: string;
@@ -80,7 +78,7 @@ foldersRoutes.post('/', async (c) => {
   }
 
   try {
-    const id = await store.createFolder(path, is_dav);
+    const id = await store.createFolder(path);
     return json({ ok: true, id, path }, 201);
   } catch (err) {
     if (err instanceof StoreError) return json({ error: err.message }, err.status);

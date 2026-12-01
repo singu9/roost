@@ -1,19 +1,10 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// store.ts — D1 data layer for Kite Agent
-// Files are split into CHUNK_SIZE blobs in table `chunks`; metadata in `nodes`.
-// Notes, folders, tags, settings in their respective tables.
+// store.ts — notes database (binding DB): folders, notes, versions, tags,
+// settings and search. Drive files live in a separate database: see drive.ts.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import type { D1Database } from '@cloudflare/workers-types';
 import { newId, now, normPath, parentOf, baseName, joinPath, assertName, assertChildPath, guessMime, escapeLike, StoreError } from './util';
-
-// ── Constants ───────────────────────────────────────────────────────────────
-export const CHUNK_SIZE = 512 * 1024; // 512 KiB per D1 row
-const INSERT_BATCH = 8;               // chunks per db.batch() (8 × 512KiB = 4MiB)
-const READ_PAGE = 4;                  // chunk rows per SELECT when reading (4 × 512KiB = 2MiB)
-export const CHUNKS_PER_PIECE = 8;
-export const PIECE_MAX = CHUNKS_PER_PIECE * CHUNK_SIZE; // 4 MiB
-export const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50 MiB
 
 // Re-export StoreError for routes
 export { StoreError };
@@ -47,24 +38,24 @@ export class Store {
     ).bind(this.accountId, id).first();
   }
 
-  async createFolder(path: string, isDav: boolean = true): Promise<string> {
+  async createFolder(path: string): Promise<string> {
     path = assertChildPath(path);
     const existing = await this.getFolderByPath(path);
     if (existing) throw new StoreError('Already exists', 409);
+    // Top-level folders have no parent row (parent_id NULL)
     const parentPath = parentOf(path);
-    const parent = parentPath ? await this.getFolderByPath(parentPath) : null;
-    if (parentPath && !parent) throw new StoreError('Parent folder not found', 409);
-    if (parent && !parent.is_dav && isDav) throw new StoreError('Parent is not a DAV folder', 409);
+    const parent = parentPath && parentPath !== '/' ? await this.getFolderByPath(parentPath) : null;
+    if (parentPath && parentPath !== '/' && !parent) throw new StoreError('Parent folder not found', 409);
     const id = newId();
     const t = now();
     await this.db.prepare(
-      `INSERT INTO folders (id, account_id, parent_id, name, path, sort_order, is_dav, created_at, updated_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, ?8)`
-    ).bind(id, this.accountId, parent?.id ?? null, baseName(path), path, isDav ? 1 : 0, t, t).run();
+      `INSERT INTO folders (id, account_id, parent_id, name, path, sort_order, created_at, updated_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7)`
+    ).bind(id, this.accountId, parent?.id ?? null, baseName(path), path, t, t).run();
     return id;
   }
 
-  async mkdirp(path: string, isDav: boolean = true): Promise<void> {
+  async mkdirp(path: string): Promise<void> {
     path = normPath(path);
     if (path === '/') return;
     const segs = path.split('/').filter(Boolean);
@@ -72,8 +63,7 @@ export class Store {
     for (const seg of segs) {
       cur += '/' + seg;
       const existing = await this.getFolderByPath(cur);
-      if (!existing) await this.createFolder(cur, isDav);
-      else if (!existing.is_dav && isDav) throw new StoreError(`A notes-only folder exists at ${cur}`, 409);
+      if (!existing) await this.createFolder(cur);
     }
   }
 
@@ -91,8 +81,6 @@ export class Store {
     ).bind(newName, newPath, t, id, this.accountId).run();
     // Update child folders' paths
     await this.updateFolderPathsRecursive(id, newPath, t);
-    // Update nodes in this folder
-    await this.rewriteNodePaths(folder.path, newPath, t);
   }
 
   private async updateFolderPathsRecursive(parentId: string, newParentPath: string, updatedAt: number): Promise<void> {
@@ -114,7 +102,6 @@ export class Store {
     if (newParentId) {
       const newParent = await this.getFolderById(newParentId);
       if (!newParent) throw new StoreError('Destination folder not found', 404);
-      if (!newParent.is_dav && folder.is_dav) throw new StoreError('Cannot move DAV folder into notes-only folder', 409);
       // Check for circular reference
       let checkId: string | null = newParentId;
       while (checkId) {
@@ -123,8 +110,6 @@ export class Store {
         checkId = p?.parent_id ?? null;
       }
     }
-    // A null parent means the drive root, which is a real row ('/')
-    if (!newParentId) newParentId = (await this.getFolderByPath('/'))?.id ?? null;
     const newParentPath = newParentId ? (await this.getFolderById(newParentId))!.path : '/';
     const newPath = joinPath(newParentPath, folder.name);
     const existing = await this.getFolderByPath(newPath);
@@ -134,31 +119,6 @@ export class Store {
       `UPDATE folders SET parent_id = ?1, path = ?2, updated_at = ?3 WHERE id = ?4 AND account_id = ?5`
     ).bind(newParentId, newPath, t, id, this.accountId).run();
     await this.updateFolderPathsRecursive(id, newPath, t);
-    await this.rewriteNodePaths(folder.path, newPath, t);
-  }
-
-  /**
-   * Rewrite the path prefix of every node under `fromPath` to `toPath`, then
-   * recompute parent_path, name and folder_id from the new path.
-   * Call after the folders table already holds the new paths.
-   */
-  private async rewriteNodePaths(fromPath: string, toPath: string, t: number): Promise<void> {
-    const like = escapeLike(fromPath) + '/%';
-    await this.db.prepare(
-      "UPDATE nodes SET path = ?2 || substr(path, ?3 + 1), updated_at = ?4 " +
-      "WHERE account_id = ?5 AND (path = ?1 OR path LIKE ?6 ESCAPE '\\')"
-    ).bind(fromPath, toPath, fromPath.length, t, this.accountId, like).run();
-    const newLike = escapeLike(toPath) + '/%';
-    await this.db.prepare(
-      "UPDATE nodes SET " +
-      "parent_path = CASE WHEN instr(substr(path, 2), '/') = 0 THEN '/' ELSE rtrim(rtrim(path, replace(path, '/', '')), '/') END, " +
-      "name = substr(path, length(rtrim(path, replace(path, '/', ''))) + 1) " +
-      "WHERE account_id = ?1 AND (path = ?2 OR path LIKE ?3 ESCAPE '\\')"
-    ).bind(this.accountId, toPath, newLike).run();
-    await this.db.prepare(
-      "UPDATE nodes SET folder_id = (SELECT f.id FROM folders f WHERE f.account_id = nodes.account_id AND f.path = nodes.parent_path) " +
-      "WHERE account_id = ?1 AND (path = ?2 OR path LIKE ?3 ESCAPE '\\')"
-    ).bind(this.accountId, toPath, newLike).run();
   }
 
   async deleteFolder(id: string, recursive: boolean = false): Promise<void> {
@@ -174,290 +134,11 @@ export class Store {
     for (const child of children ?? []) {
       await this.deleteFolder(child.id, true);
     }
-    // Delete nodes in this folder
-    await this.db.prepare(
-      'DELETE FROM nodes WHERE folder_id = ?1 AND account_id = ?2'
-    ).bind(id, this.accountId).run();
+    // Notes in this folder move to the top level (notes.folder_id ON DELETE SET NULL)
     // Delete folder
     await this.db.prepare(
       'DELETE FROM folders WHERE id = ?1 AND account_id = ?2'
     ).bind(id, this.accountId).run();
-  }
-
-  // ── Node (File/Folder) Operations ────────────────────────────────────────
-  async getNode(path: string): Promise<{ id: number; path: string; parent_path: string; name: string; is_folder: number; size: number; mime: string; created_at: number; updated_at: number } | null> {
-    path = normPath(path);
-    if (path === '/') {
-      const rootFolder = await this.getFolderByPath('/');
-      if (rootFolder) {
-        return { id: 0, path: '/', parent_path: '', name: '/', is_folder: 1, size: 0, mime: '', created_at: rootFolder.created_at, updated_at: rootFolder.updated_at };
-      }
-      return { id: 0, path: '/', parent_path: '', name: '/', is_folder: 1, size: 0, mime: '', created_at: 0, updated_at: 0 };
-    }
-    // First try nodes table (files and folders that were created via WebDAV)
-    let node = await this.db.prepare(
-      'SELECT * FROM nodes WHERE account_id = ?1 AND path = ?2'
-    ).bind(this.accountId, path).first<{ id: number; path: string; parent_path: string; name: string; is_folder: number; size: number; mime: string; created_at: number; updated_at: number }>();
-    if (node) return node;
-    // Fallback: check folders table (folders created via folder API)
-    const folder = await this.getFolderByPath(path);
-    if (folder) {
-      return {
-        id: 0, // folders don't have node IDs
-        path: folder.path,
-        parent_path: parentOf(folder.path) ?? '',
-        name: folder.name,
-        is_folder: 1,
-        size: 0,
-        mime: 'inode/directory',
-        created_at: folder.created_at,
-        updated_at: folder.updated_at
-      };
-    }
-    return null;
-  }
-
-  async getNodeById(id: number): Promise<{ id: number; path: string; parent_path: string; name: string; is_folder: number; size: number; mime: string; created_at: number; updated_at: number } | null> {
-    return await this.db.prepare(
-      'SELECT * FROM nodes WHERE account_id = ?1 AND id = ?2'
-    ).bind(this.accountId, id).first<{ id: number; path: string; parent_path: string; name: string; is_folder: number; size: number; mime: string; created_at: number; updated_at: number }>();
-  }
-
-  async listChildren(folderPath: string): Promise<Array<{ path: string; name: string; is_folder: number; size: number; mime: string; created_at: number; updated_at: number }>> {
-    folderPath = normPath(folderPath);
-    // Look up the folder's id (including root '/')
-    let folderId: string | null = null;
-    if (folderPath === '/') {
-      const rootFolder = await this.getFolderByPath('/');
-      folderId = rootFolder?.id ?? null;
-    } else {
-      const folder = await this.getFolderByPath(folderPath);
-      if (!folder) return [];
-      folderId = folder.id;
-    }
-    // Get files from nodes table
-    const { results: fileResults } = await this.db.prepare(
-      'SELECT path, name, is_folder, size, mime, created_at, updated_at ' +
-      'FROM nodes WHERE account_id = ?1 AND (folder_id = ?2 OR (?2 IS NULL AND folder_id IS NULL)) ' +
-      'ORDER BY is_folder DESC, name COLLATE NOCASE'
-    ).bind(this.accountId, folderId).all<{ path: string; name: string; is_folder: number; size: number; mime: string; created_at: number; updated_at: number }>();
-    // Get subfolders from folders table
-    const { results: folderResults } = await this.db.prepare(
-      'SELECT path, name, 1 as is_folder, 0 as size, \'inode/directory\' as mime, created_at, updated_at ' +
-      'FROM folders WHERE account_id = ?1 AND parent_id = ?2 ' +
-      'ORDER BY sort_order, name'
-    ).bind(this.accountId, folderId).all<{ path: string; name: string; is_folder: number; size: number; mime: string; created_at: number; updated_at: number }>();
-    return [...(fileResults ?? []), ...(folderResults ?? [])];
-  }
-
-  async listAllDavFolders(): Promise<string[]> {
-    const { results } = await this.db.prepare(
-      "SELECT path FROM folders WHERE account_id = ?1 AND is_dav = 1 ORDER BY path"
-    ).bind(this.accountId).all<{ path: string }>();
-    return ['/', ...(results?.map((r) => r.path) ?? [])];
-  }
-
-  async getUsage(): Promise<{ files: number; bytes: number; folders: number }> {
-    const f = await this.db.prepare(
-      "SELECT COUNT(*) AS files, COALESCE(SUM(size),0) AS bytes FROM nodes WHERE account_id = ?1 AND is_folder = 0"
-    ).bind(this.accountId).first<{ files: number; bytes: number }>();
-    const d = await this.db.prepare(
-      "SELECT COUNT(*) AS folders FROM folders WHERE account_id = ?1 AND is_dav = 1"
-    ).bind(this.accountId).first<{ folders: number }>();
-    return { files: f?.files ?? 0, bytes: f?.bytes ?? 0, folders: d?.folders ?? 0 };
-  }
-
-  async initFile(path: string, mime: string, sizeHint: number = 0): Promise<number> {
-    path = assertChildPath(path);
-    await this.mkdirp(parentOf(path)!);
-    const prev = await this.getNode(path);
-    if (prev && prev.is_folder) throw new StoreError('A folder exists at that path', 409);
-    if (prev) {
-      await this.dropChunks(prev.id);
-      await this.deleteRow(prev.id);
-    }
-    const t = now();
-    const folder = await this.getFolderByPath(parentOf(path)!);
-    const r = await this.db.prepare(
-      'INSERT INTO nodes (account_id, folder_id, path, parent_path, name, is_folder, size, mime, created_at, updated_at) ' +
-      'VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, ?8, ?9) RETURNING id'
-    ).bind(this.accountId, folder?.id ?? null, path, normPath(parentOf(path)!), baseName(path), sizeHint, mime || guessMime(path), t, t).first<{ id: number }>();
-    return r!.id;
-  }
-
-  async putPiece(nodeId: number, pieceSeq: number, bytes: Uint8Array): Promise<void> {
-    if (bytes.byteLength > PIECE_MAX) {
-      throw new StoreError(`Piece too large (max ${PIECE_MAX} bytes)`, 413);
-    }
-    if (!Number.isInteger(pieceSeq) || pieceSeq < 0) throw new StoreError('Bad seq', 400);
-    const n = await this.db.prepare('SELECT is_folder FROM nodes WHERE id = ?1 AND account_id = ?2').bind(nodeId, this.accountId).first();
-    if (!n || n.is_folder) throw new StoreError('Upload target not found', 404);
-    const stmts = [];
-    for (let i = 0; i * CHUNK_SIZE < bytes.byteLength; i++) {
-      stmts.push(
-        this.db.prepare('INSERT OR REPLACE INTO chunks (node_id, seq, data) VALUES (?, ?, ?)')
-          .bind(nodeId, pieceSeq * CHUNKS_PER_PIECE + i, bytes.slice(i * CHUNK_SIZE, Math.min((i + 1) * CHUNK_SIZE, bytes.byteLength)))
-      );
-    }
-    if (stmts.length) await this.db.batch(stmts);
-  }
-
-  async finishFile(nodeId: number, expectedSize: number): Promise<number> {
-    if (!Number.isInteger(nodeId)) throw new StoreError('Bad id', 400);
-    if (expectedSize > MAX_FILE_SIZE) throw new StoreError('Max file size is 50 MB', 413);
-    const { results: chunks } = await this.db.prepare(
-      'SELECT seq, length(data) as len FROM chunks WHERE node_id = ?1 ORDER BY seq'
-    ).bind(nodeId).all();
-    const total = chunks.reduce((sum: number, c: any) => sum + c.len, 0);
-    if (total !== expectedSize) {
-      throw new StoreError(`Size mismatch: expected ${expectedSize}, got ${total}`, 400);
-    }
-    const t = now();
-    await this.db.prepare(
-      'UPDATE nodes SET size = ?1, updated_at = ?2 WHERE id = ?3 AND account_id = ?4'
-    ).bind(total, t, nodeId, this.accountId).run();
-    return total;
-  }
-
-  async readFile(path: string): Promise<{ node: any; bytes: Uint8Array }> {
-    path = assertChildPath(path);
-    const node = await this.getNode(path);
-    if (!node) throw new StoreError('File not found', 404);
-    if (node.is_folder) throw new StoreError('Is a folder', 400);
-    const { results: chunks } = await this.db.prepare(
-      'SELECT data FROM chunks WHERE node_id = ?1 ORDER BY seq'
-    ).bind(node.id).all();
-    const total = node.size;
-    const bytes = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks ?? []) {
-      const data = chunk.data as Uint8Array;
-      bytes.set(data, offset);
-      offset += data.length;
-    }
-    return { node, bytes };
-  }
-
-  async deleteNode(path: string): Promise<void> {
-    path = assertChildPath(path);
-    const node = await this.getNode(path);
-    if (!node) throw new StoreError('Not found', 404);
-    if (node.is_folder) {
-      const like = escapeLike(path) + '/%';
-      // Drop chunks + rows for every file/folder node under this path
-      await this.db.prepare(
-        "DELETE FROM chunks WHERE node_id IN (SELECT id FROM nodes WHERE account_id = ?1 AND (path = ?2 OR path LIKE ?3 ESCAPE '\\'))"
-      ).bind(this.accountId, path, like).run();
-      await this.db.prepare(
-        "DELETE FROM nodes WHERE account_id = ?1 AND (path = ?2 OR path LIKE ?3 ESCAPE '\\')"
-      ).bind(this.accountId, path, like).run();
-      // Remove the folder and its subfolders from the folders table (deepest first)
-      await this.db.prepare(
-        "DELETE FROM folders WHERE account_id = ?1 AND (path = ?2 OR path LIKE ?3 ESCAPE '\\')"
-      ).bind(this.accountId, path, like).run();
-      return;
-    }
-    await this.dropChunks(node.id);
-    await this.deleteRow(node.id);
-  }
-
-  async moveNode(fromPath: string, toPath: string): Promise<void> {
-    fromPath = assertChildPath(fromPath);
-    toPath = assertChildPath(toPath);
-    const fromNode = await this.getNode(fromPath);
-    if (!fromNode) throw new StoreError('Source not found', 404);
-    const toParent = parentOf(toPath)!;
-    await this.mkdirp(toParent);
-    const existing = await this.getNode(toPath);
-    if (existing) {
-      if (existing.is_folder !== fromNode.is_folder) throw new StoreError('Type mismatch', 409);
-      if (existing.is_folder) throw new StoreError('Destination folder exists', 409);
-      // Overwrite file
-      await this.dropChunks(existing.id);
-      await this.deleteRow(existing.id);
-    }
-    if (fromNode.is_folder && (toPath === fromPath || toPath.startsWith(fromPath + '/'))) {
-      throw new StoreError('Cannot move a folder into itself', 409);
-    }
-    const toFolder = await this.getFolderByPath(toParent);
-    const t = now();
-    if (fromNode.is_folder) {
-      const like = escapeLike(fromPath) + '/%';
-      const fromLen = fromPath.length;
-      // Rewrite the path prefix only (REPLACE would hit every occurrence)
-      await this.db.prepare(
-        "UPDATE folders SET path = ?2 || substr(path, ?3 + 1), updated_at = ?4 " +
-        "WHERE account_id = ?5 AND (path = ?1 OR path LIKE ?6 ESCAPE '\\')"
-      ).bind(fromPath, toPath, fromLen, t, this.accountId, like).run();
-      // The moved folder itself: new parent + new name
-      await this.db.prepare(
-        'UPDATE folders SET parent_id = ?1, name = ?2 WHERE account_id = ?3 AND path = ?4'
-      ).bind(toFolder?.id ?? null, baseName(toPath), this.accountId, toPath).run();
-      await this.rewriteNodePaths(fromPath, toPath, t);
-    } else {
-      await this.db.prepare(
-        'UPDATE nodes SET path = ?1, parent_path = ?2, folder_id = ?3, name = ?4, updated_at = ?5 WHERE id = ?6 AND account_id = ?7'
-      ).bind(toPath, normPath(toParent), toFolder?.id ?? null, baseName(toPath), t, fromNode.id, this.accountId).run();
-    }
-  }
-
-  async copyNode(fromPath: string, toPath: string): Promise<void> {
-    fromPath = assertChildPath(fromPath);
-    toPath = assertChildPath(toPath);
-    const fromNode = await this.getNode(fromPath);
-    if (!fromNode) throw new StoreError('Source not found', 404);
-    const toParent = parentOf(toPath)!;
-    await this.mkdirp(toParent);
-    const existing = await this.getNode(toPath);
-    if (existing) {
-      if (existing.is_folder !== fromNode.is_folder) throw new StoreError('Type mismatch', 409);
-      if (existing.is_folder) throw new StoreError('Destination folder exists', 409);
-      await this.dropChunks(existing.id);
-      await this.deleteRow(existing.id);
-    }
-    const toFolder = await this.getFolderByPath(toParent);
-    const t = now();
-    if (fromNode.is_folder) {
-      // Copy folder recursively
-      const { results: allNodes } = await this.db.prepare(
-        'SELECT * FROM nodes WHERE account_id = ?1 AND (path = ?2 OR path LIKE ?2 || \'/%\') ORDER BY path'
-      ).bind(this.accountId, fromPath).all<{ id: number; path: string; parent_path: string; name: string; is_folder: number; size: number; mime: string; created_at: number; updated_at: number }>();
-      const pathMap = new Map<string, string>();
-      for (const node of allNodes ?? []) {
-        const newPath = node.path.replace(fromPath, toPath);
-        pathMap.set(node.path, newPath);
-      }
-      for (const node of allNodes ?? []) {
-        const newPath = pathMap.get(node.path)!;
-        const newParentPath = parentOf(newPath)!;
-        const newFolder = await this.getFolderByPath(newParentPath);
-        if (node.is_folder) {
-          const newId_ = newId();
-          await this.db.prepare(
-            'INSERT INTO folders (id, account_id, parent_id, name, path, is_dav, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7)'
-          ).bind(newId_, this.accountId, newFolder?.id ?? null, baseName(newPath), newPath, node.created_at, t).run();
-        } else {
-          const r = await this.db.prepare(
-            'INSERT INTO nodes (account_id, folder_id, path, parent_path, name, is_folder, size, mime, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, ?8, ?9) RETURNING id'
-          ).bind(this.accountId, newFolder?.id ?? null, newPath, normPath(newParentPath), baseName(newPath), node.size, node.mime, node.created_at, t).first<{ id: number }>();
-          // Copy chunks
-          const { results: chunks } = await this.db.prepare('SELECT seq, data FROM chunks WHERE node_id = ?1 ORDER BY seq').bind(node.id).all<{ seq: number; data: Uint8Array }>();
-          const insertStmts = (chunks ?? []).map((c) =>
-            this.db.prepare('INSERT INTO chunks (node_id, seq, data) VALUES (?, ?, ?)').bind(r!.id, c.seq, c.data)
-          );
-          if (insertStmts.length) await this.db.batch(insertStmts);
-        }
-      }
-    } else {
-      const r = await this.db.prepare(
-        'INSERT INTO nodes (account_id, folder_id, path, parent_path, name, is_folder, size, mime, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, ?8, ?9) RETURNING id'
-      ).bind(this.accountId, toFolder?.id ?? null, toPath, normPath(toParent), baseName(toPath), fromNode.size, fromNode.mime, fromNode.created_at, t).first<{ id: number }>();
-      const { results: chunks } = await this.db.prepare('SELECT seq, data FROM chunks WHERE node_id = ?1 ORDER BY seq').bind(fromNode.id).all<{ seq: number; data: Uint8Array }>();
-      const insertStmts = (chunks ?? []).map((c) =>
-        this.db.prepare('INSERT INTO chunks (node_id, seq, data) VALUES (?, ?, ?)').bind(r!.id, c.seq, c.data)
-      );
-      if (insertStmts.length) await this.db.batch(insertStmts);
-    }
   }
 
   // ── Note Operations ──────────────────────────────────────────────────────
@@ -607,11 +288,4 @@ export class Store {
   }
 
   // ── Private helpers ──────────────────────────────────────────────────────
-  private async dropChunks(nodeId: number): Promise<void> {
-    await this.db.prepare('DELETE FROM chunks WHERE node_id = ?1').bind(nodeId).run();
-  }
-
-  private async deleteRow(nodeId: number): Promise<void> {
-    await this.db.prepare('DELETE FROM nodes WHERE id = ?1 AND account_id = ?2').bind(nodeId, this.accountId).run();
-  }
 }

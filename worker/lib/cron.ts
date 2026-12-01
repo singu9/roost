@@ -1,18 +1,18 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// cron.ts — Scheduled cleanup tasks
+// cron.ts — Scheduled cleanup tasks (runs against both databases)
 // ─────────────────────────────────────────────────────────────────────────────
 
 import type { Env } from '../lib/auth';
+import { DriveStore } from './drive';
 
 export async function runCleanup(env: Env): Promise<void> {
   const now = Date.now();
   const db = env.DB;
 
   try {
+    // ── roost-notes ──
     // 1. Delete expired sessions
-    const deletedSessions = await db.prepare(
-      'DELETE FROM sessions WHERE expires_at < ?1'
-    ).bind(now).run();
+    const deletedSessions = await db.prepare('DELETE FROM sessions WHERE expires_at < ?1').bind(now).run();
     if ((deletedSessions.meta.changes ?? 0) > 0) {
       console.log(`[cron] Deleted ${deletedSessions.meta.changes} expired sessions`);
     }
@@ -25,7 +25,7 @@ export async function runCleanup(env: Env): Promise<void> {
       console.log(`[cron] Purged ${purgedNotes.meta.changes} notes`);
     }
 
-    // 3. Clean up old note versions (keep last 50 per note)
+    // 3. Keep the last 50 versions per note
     await db.prepare(`
       DELETE FROM note_versions
       WHERE id NOT IN (
@@ -34,21 +34,16 @@ export async function runCleanup(env: Env): Promise<void> {
         ORDER BY version DESC LIMIT 50
       )
     `).run();
-
-    // 4. Clean up orphaned chunks (nodes that no longer exist)
-    await db.prepare(`
-      DELETE FROM chunks
-      WHERE node_id NOT IN (SELECT id FROM nodes)
-    `).run();
-
-    // 5. Clean up orphaned folder entries (folders with no nodes and no children)
-    await db.prepare(`
-      DELETE FROM folders
-      WHERE id NOT IN (SELECT DISTINCT folder_id FROM nodes WHERE folder_id IS NOT NULL)
-        AND id NOT IN (SELECT DISTINCT parent_id FROM folders WHERE parent_id IS NOT NULL)
-    `).run();
-
   } catch (err) {
-    console.error('[cron] Cleanup failed:', err);
+    console.error('[cron] Notes cleanup failed:', err);
+  }
+
+  try {
+    // ── roost-files ──
+    // 4. Chunks whose file no longer exists
+    const n = await new DriveStore(env.FILES_DB).purgeOrphanChunks();
+    if (n > 0) console.log(`[cron] Removed ${n} orphaned chunks`);
+  } catch (err) {
+    console.error('[cron] Files cleanup failed:', err);
   }
 }

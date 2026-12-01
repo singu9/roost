@@ -13,7 +13,6 @@ import { tagsRoutes } from './routes/tags';
 import { settingsRoutes } from './routes/settings';
 import { davRoutes } from './routes/dav';
 import { requireAuth, resolveAccount, readSessionToken, ensureAdminAccount } from './lib/auth';
-import { Store } from './lib/store';
 import { StoreError } from './lib/util';
 import { runCleanup } from './lib/cron';
 

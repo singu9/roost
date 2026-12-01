@@ -38,13 +38,14 @@ A single Worker that combines:
 
 ```bash
 # 1. Clone & install
-git clone https://github.com/siung9/roost.git
+git clone https://github.com/singu9/roost.git
 cd roost
 npm install
 
-# 2. Create D1 database
-npx wrangler d1 create roost-db
-# Copy the printed database_id to wrangler.jsonc
+# 2. Create the two D1 databases
+npx wrangler d1 create roost-notes   # notes, login, settings
+npx wrangler d1 create roost-files   # file drive
+# Copy each printed database_id into wrangler.jsonc
 
 # 3. Run migrations locally
 cp .dev.vars.example .dev.vars
@@ -56,7 +57,8 @@ npm run dev
 # Open http://localhost:5173
 
 # 5. Deploy to Cloudflare
-npx wrangler d1 migrations apply roost-db --remote
+npx wrangler d1 migrations apply roost-notes --remote
+npx wrangler d1 migrations apply roost-files --remote
 npx wrangler secret put ADMIN_PASSWORD
 npx wrangler secret put BACKUP_ENCRYPTION_KEY  # optional
 npm run deploy
@@ -83,7 +85,8 @@ roost/
 │   ├── index.ts              # Entry point
 │   ├── lib/
 │   │   ├── auth.ts           # Session + Basic auth
-│   │   ├── store.ts          # D1 data layer
+│   │   ├── store.ts          # Notes data layer (roost-notes)
+│   │   ├── drive.ts          # Drive data layer (roost-files)
 │   │   ├── util.ts           # Helpers
 │   │   └── cron.ts           # Scheduled cleanup
 │   ├── routes/
@@ -107,8 +110,9 @@ roost/
 │   │   └── NotesView.tsx     # Markdown editor
 │   └── styles/
 │       └── global.css        # Dark glassmorphism theme
-├── migrations/               # D1 schema
-│   └── 0001_init.sql         # Whole schema in one file
+├── migrations/
+│   ├── notes/0001_init.sql   # roost-notes schema
+│   └── files/0001_init.sql   # roost-files schema (d1-driver)
 ├── wrangler.jsonc            # Worker config
 ├── package.json
 ├── tsconfig.json
@@ -127,18 +131,18 @@ roost/
 │  │  (Basic)    │  │  (Session)  │  │  Drive + Notes UI   │  │
 │  └──────┬──────┘  └──────┬──────┘  └──────────┬──────────┘  │
 │         │                │                     │             │
-│         └────────────────┼─────────────────────┘             │
-│                          ▼                                   │
-│                   ┌─────────────┐                            │
-│                   │  D1 Database│                            │
-│                   │  - accounts │                            │
-│                   │  - folders  │                            │
-│                   │  - nodes    │                            │
-│                   │  - chunks   │                            │
-│                   │  - notes    │                            │
-│                   │  - tags     │                            │
-│                   │  - FTS5     │                            │
-│                   └─────────────┘                            │
+│         │                ├─────────────────────┘             │
+│         ▼                ▼                                   │
+│  ┌──────────────┐  ┌──────────────┐                          │
+│  │ roost-files  │  │ roost-notes  │                          │
+│  │ (FILES_DB)   │  │ (DB)         │                          │
+│  │ - nodes      │  │ - accounts   │                          │
+│  │ - chunks     │  │ - sessions   │                          │
+│  │              │  │ - settings   │                          │
+│  │              │  │ - folders    │                          │
+│  │              │  │ - notes, FTS │                          │
+│  │              │  │ - tags       │                          │
+│  └──────────────┘  └──────────────┘                          │
 └─────────────────────────────────────────────────────────────┘
 ```
 

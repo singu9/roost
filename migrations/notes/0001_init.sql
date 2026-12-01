@@ -1,8 +1,9 @@
--- Roost schema (single migration)
--- One D1 database (roost-db). Apply with:
---   npx wrangler d1 migrations apply roost-db --local    (dev)
---   npx wrangler d1 migrations apply roost-db --remote   (production)
--- The root folder ('/') is created by the app (ensureRootFolder).
+-- roost-notes schema (binding DB)
+-- Login, sessions, settings, notes and everything around them.
+-- Drive files live in the separate roost-files database (migrations/files).
+-- Apply with:
+--   npx wrangler d1 migrations apply roost-notes --local    (dev)
+--   npx wrangler d1 migrations apply roost-notes --remote   (production)
 
 -- accounts
 CREATE TABLE accounts (
@@ -33,38 +34,11 @@ CREATE TABLE folders (
   name TEXT NOT NULL,
   path TEXT NOT NULL,              -- full path from root, e.g. "/notes/projects"
   sort_order REAL NOT NULL DEFAULT 0,
-  is_dav INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
 CREATE UNIQUE INDEX idx_folders_account_path ON folders(account_id, path);
 CREATE INDEX idx_folders_account_parent ON folders(account_id, parent_id, sort_order);
-
--- nodes
-CREATE TABLE nodes (
-  id INTEGER PRIMARY KEY,
-  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-  folder_id TEXT REFERENCES folders(id) ON DELETE CASCADE,
-  path TEXT NOT NULL,              -- full path, e.g. "/notes/projects/readme.md"
-  parent_path TEXT NOT NULL DEFAULT '', -- e.g. "/notes/projects"
-  name TEXT NOT NULL,              -- basename
-  is_folder INTEGER NOT NULL DEFAULT 0,
-  size INTEGER NOT NULL DEFAULT 0,
-  mime TEXT NOT NULL DEFAULT 'application/octet-stream',
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
-);
-CREATE UNIQUE INDEX idx_nodes_account_path ON nodes(account_id, path);
-CREATE INDEX idx_nodes_account_folder ON nodes(account_id, folder_id);
-CREATE INDEX idx_nodes_account_parent_path ON nodes(account_id, parent_path);
-
--- chunks
-CREATE TABLE chunks (
-  node_id INTEGER NOT NULL,
-  seq INTEGER NOT NULL,
-  data BLOB NOT NULL,
-  PRIMARY KEY (node_id, seq)
-);
 
 -- notes
 CREATE TABLE notes (
@@ -129,7 +103,7 @@ CREATE TABLE files (
   id TEXT PRIMARY KEY,
   account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   note_id TEXT REFERENCES notes(id) ON DELETE SET NULL,
-  node_id INTEGER REFERENCES nodes(id) ON DELETE SET NULL,  -- link to drive node if synced
+  node_id INTEGER,  -- id of the drive file in roost-files, if linked (no FK: other database)
   name TEXT NOT NULL,
   mime_type TEXT NOT NULL,
   size INTEGER NOT NULL,

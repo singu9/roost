@@ -18,10 +18,18 @@
   },
   "d1_databases": [
     {
+      // Notes, login, settings
       "binding": "DB",
-      "database_name": "roost-db",
-      "database_id": "REPLACE_WITH_YOUR_DATABASE_ID",
-      "migrations_dir": "migrations"
+      "database_name": "roost-notes",
+      "database_id": "REPLACE_WITH_NOTES_DATABASE_ID",
+      "migrations_dir": "migrations/notes"
+    },
+    {
+      // File drive (nodes + chunks)
+      "binding": "FILES_DB",
+      "database_name": "roost-files",
+      "database_id": "REPLACE_WITH_FILES_DATABASE_ID",
+      "migrations_dir": "migrations/files"
     }
   ],
   "durable_objects": {
