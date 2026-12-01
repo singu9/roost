@@ -89,6 +89,20 @@ npx wrangler d1 migrations apply roost-files --remote
 
 The two databases are independent: there are no foreign keys between them. A database created from older Roost migrations (the single `roost-db`) must be recreated, since D1 tracks migrations by file name.
 
+## Deploy from the Dashboard (no CLI)
+
+1. **Create the databases.** Go to Storage & Databases → D1 → Create, and make `roost-notes` and `roost-files`.
+2. **Load the schemas.** Open each database's **Console** tab and run its SQL file:
+   - `roost-notes` ← `migrations/notes/0001_init.sql`
+   - `roost-files` ← `migrations/files/0001_init.sql`
+3. **Add the IDs.** Copy each database ID into `wrangler.jsonc` (`REPLACE_WITH_NOTES_DATABASE_ID`, `REPLACE_WITH_FILES_DATABASE_ID`) and commit.
+4. **Create the Worker.** Go to Workers & Pages → Create → Import a repository, pick this repo, and set:
+   - Build command: `npm run build`
+   - Deploy command: `npx wrangler deploy`
+5. **Set the password.** In the Worker's Settings → Variables and Secrets, add `ADMIN_PASSWORD` as a **Secret** (and `BACKUP_ENCRYPTION_KEY` if you use backups). The username comes from `ADMIN_USERNAME` in `wrangler.jsonc` (default `admin`); change it there, not in the dashboard, because each deploy resets plain variables.
+
+> **Note:** The Console does not record migrations. Once you set a database up this way, don't run `wrangler d1 migrations apply` on it: it would try to create the tables again and fail. If the notes schema's full-text search triggers won't run in the Console, apply that file with wrangler instead (see Databases).
+
 ## WebDAV Connection
 
 **Mount URL:** `https://<your-worker>.workers.dev/dav/`
