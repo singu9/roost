@@ -59,6 +59,7 @@ npm run dev
 # 5. Deploy to Cloudflare
 npx wrangler d1 migrations apply roost-notes --remote
 npx wrangler d1 migrations apply roost-files --remote
+npx wrangler secret put ADMIN_USERNAME
 npx wrangler secret put ADMIN_PASSWORD
 npx wrangler secret put BACKUP_ENCRYPTION_KEY  # optional
 npm run deploy
@@ -99,7 +100,7 @@ The two databases are independent: there are no foreign keys between them. A dat
 4. **Create the Worker.** Go to Workers & Pages → Create → Import a repository, pick this repo, and set:
    - Build command: `npm run build`
    - Deploy command: `npx wrangler deploy`
-5. **Set the password.** In the Worker's Settings → Variables and Secrets, add `ADMIN_PASSWORD` as a **Secret** (and `BACKUP_ENCRYPTION_KEY` if you use backups). The username comes from `ADMIN_USERNAME` in `wrangler.jsonc` (default `admin`); change it there, not in the dashboard, because each deploy resets plain variables.
+5. **Set the login.** In the Worker's Settings → Variables and Secrets, add `ADMIN_USERNAME` and `ADMIN_PASSWORD` as **Secrets** (and `BACKUP_ENCRYPTION_KEY` if you use backups). There is no default username. Secrets survive deploys; changing `ADMIN_USERNAME` later renames the same account, so your notes stay.
 
 > **Note:** The Console does not record migrations. Once you set a database up this way, don't run `wrangler d1 migrations apply` on it: it would try to create the tables again and fail. If the notes schema's full-text search triggers won't run in the Console, apply that file with wrangler instead (see Databases).
 
@@ -201,7 +202,7 @@ npm run db:reset:local     # Wipe local D1 and re-migrate
 
 | Variable | Required | Description |
 |----------|----------|-------------|
-| `ADMIN_USERNAME` | No | Login for the web UI and WebDAV. Default: `admin` |
+| `ADMIN_USERNAME` | Yes | Username for the web UI and WebDAV. Secret; no default |
 | `ADMIN_PASSWORD` | Yes | Password for the web UI and WebDAV. Set via `wrangler secret put` |
 | `DAV_CORS_ORIGINS` | No | CORS for browser WebDAV (default: `*`) |
 | `MAX_FILE_SIZE` | No | Upload limit in bytes (default: 50MB) |

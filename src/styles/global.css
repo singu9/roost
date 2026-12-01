@@ -378,7 +378,8 @@ input:focus, textarea:focus, select:focus {
 .login-page { display: flex; align-items: center; justify-content: center; height: 100%; padding: var(--space-lg); }
 .login-card { width: 100%; max-width: 400px; padding: var(--space-xl); }
 .login-header { text-align: center; margin-bottom: var(--space-xl); }
-.login-logo { font-size: 48px; margin-bottom: var(--space-md); }
+.login-logo { display: block; width: 72px; height: 72px; margin: 0 auto var(--space-md); }
+.app-logo-mark { width: 26px; height: 26px; flex-shrink: 0; }
 .login-title { font-size: 24px; font-weight: 700; margin-bottom: var(--space-xs); }
 .login-subtitle { color: var(--text-muted); font-size: 14px; }
 .login-form { display: flex; flex-direction: column; gap: var(--space-md); }

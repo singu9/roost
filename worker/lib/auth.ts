@@ -230,13 +230,35 @@ export async function requireAuth(c: Context<AppEnv>, next: Next): Promise<Respo
 }
 
 // ── Admin account bootstrap ─────────────────────────────────────────────────
+// Roost has one login. Its username and password come from the ADMIN_USERNAME
+// and ADMIN_PASSWORD secrets. There is no default: both must be set.
+export class MissingCredentialsError extends Error {
+  constructor() { super('ADMIN_USERNAME and ADMIN_PASSWORD must be set as secrets on the Worker'); }
+}
+
+function requireCredentials(env: Env): { username: string; password: string } {
+  const username = (env.ADMIN_USERNAME || '').trim();
+  const password = env.ADMIN_PASSWORD || '';
+  if (!username || !password) throw new MissingCredentialsError();
+  return { username, password };
+}
+
+const ADMIN_SQL = `SELECT * FROM accounts WHERE role = 'admin' ORDER BY created_at LIMIT 1`;
+
 export async function ensureAdminAccount(db: D1Database, env: Env): Promise<Account> {
-  const existing = await db.prepare(`SELECT * FROM accounts WHERE username = ?1`).bind(env.ADMIN_USERNAME).first<Account>();
+  const { username, password } = requireCredentials(env);
+  // The single admin account, whatever it is currently named. If the
+  // ADMIN_USERNAME secret changed, rename it so notes and settings stay with it.
+  let existing = await db.prepare(ADMIN_SQL).first<Account>();
   if (existing) {
-    // Update password hash if it changed (e.g., ADMIN_PASSWORD env var was rotated)
+    if (existing.username !== username) {
+      await db.prepare(`UPDATE accounts SET username = ?1 WHERE id = ?2`).bind(username, existing.id).run();
+      existing = { ...existing, username };
+    }
+    // Update password hash if ADMIN_PASSWORD was rotated
     const row = await db.prepare(`SELECT value FROM settings WHERE account_id = ?1 AND key = 'password_hash'`).bind(existing.id).first<{ value: string }>();
-    if (!row || !(await verifyPasswordHash(env.ADMIN_PASSWORD, row.value))) {
-      const newHash = await hashPassword(env.ADMIN_PASSWORD);
+    if (!row || !(await verifyPasswordHash(password, row.value))) {
+      const newHash = await hashPassword(password);
       await db.prepare(
         `INSERT INTO settings (account_id, key, value, updated_at)
          VALUES (?1, 'password_hash', ?2, ?3)
@@ -246,27 +268,24 @@ export async function ensureAdminAccount(db: D1Database, env: Env): Promise<Acco
     return existing;
   }
   const id = newId();
-  const passwordHash = await hashPassword(env.ADMIN_PASSWORD);
+  const passwordHash = await hashPassword(password);
   const t = now();
   await db.prepare(
     `INSERT INTO accounts (id, username, role, created_at, last_login_at)
        VALUES (?1, ?2, 'admin', ?3, null)`
-  ).bind(id, env.ADMIN_USERNAME, t).run();
-  // Store password hash in settings for verification
+  ).bind(id, username, t).run();
   await db.prepare(
     `INSERT INTO settings (account_id, key, value, updated_at)
        VALUES (?1, 'password_hash', ?2, ?3)`
   ).bind(id, passwordHash, t).run();
-  return { id, username: env.ADMIN_USERNAME, role: 'admin', created_at: t, last_login_at: null };
+  return { id, username, role: 'admin', created_at: t, last_login_at: null };
 }
 
 // Get admin account without re-hashing password (for WebDAV middleware)
 export async function getAdminAccount(db: D1Database, env: Env): Promise<Account> {
-  const existing = await db.prepare(`SELECT * FROM accounts WHERE username = ?1`).bind(env.ADMIN_USERNAME).first<Account>();
-  if (!existing) {
-    // Fall back to ensureAdminAccount which will create it (and hash password once)
-    return ensureAdminAccount(db, env);
-  }
+  const { username } = requireCredentials(env);
+  const existing = await db.prepare(ADMIN_SQL).first<Account>();
+  if (!existing || existing.username !== username) return ensureAdminAccount(db, env);
   return existing;
 }
 

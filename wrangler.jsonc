@@ -9,8 +9,9 @@
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*", "/dav/*", "/s/*", "/oauth/*", "/mcp", "/mcp/*", "/sync/*", "/.well-known/*"]
   },
+  // ADMIN_USERNAME and ADMIN_PASSWORD are secrets (Settings → Variables and Secrets).
+  // Never put them here: deploy would overwrite the dashboard values.
   "vars": {
-    "ADMIN_USERNAME": "admin",
     "APP_VERSION": "0.1.0",
     "ENABLE_MCP_OAUTH": "false",
     "DAV_CORS_ORIGINS": "*",

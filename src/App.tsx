@@ -77,7 +77,8 @@ export function App() {
           <button class="btn btn-ghost btn-icon" onClick={() => setSidebarOpen(!sidebarOpen)} aria-label="Toggle sidebar">
             ☰
           </button>
-          <h1 style={{ fontSize: '18px', fontWeight: '700', background: 'linear-gradient(135deg, var(--accent), #00b8d4)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent' }}>
+          <h1 style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '18px', fontWeight: '700', color: 'var(--text-primary)' }}>
+            <img class="app-logo-mark" src="/mark.svg" alt="" />
             Roost
           </h1>
         </div>
@@ -120,7 +121,7 @@ export function App() {
 
 // ── Login Card ───────────────────────────────────────────────────────────────
 function LoginCard({ onLogin }: { onLogin: (u: string, p: string) => void }) {
-  const [username, setUsername] = useState('admin');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -141,7 +142,7 @@ function LoginCard({ onLogin }: { onLogin: (u: string, p: string) => void }) {
   return (
     <div class="glass login-card" style={{ maxWidth: '400px', width: '100%' }}>
       <div class="login-header">
-        <div class="login-logo">🪺</div>
+        <img class="login-logo" src="/favicon.svg" alt="" width="72" height="72" />
         <h2 class="login-title">Roost</h2>
         <p class="login-subtitle">Unified Drive + Notepad on Cloudflare</p>
       </div>

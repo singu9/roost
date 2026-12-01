@@ -4,7 +4,7 @@
 
 import { Hono } from 'hono';
 import type { AppEnv } from '../lib/auth';
-import { ensureAdminAccount, verifyPassword, createSession, deleteSession, setSessionCookie, clearSessionCookie, resolveAccount, readSessionToken, parseSessionCookie } from '../lib/auth';
+import { MissingCredentialsError, ensureAdminAccount, verifyPassword, createSession, deleteSession, setSessionCookie, clearSessionCookie, resolveAccount, readSessionToken, parseSessionCookie } from '../lib/auth';
 
 export const authRoutes = new Hono<AppEnv>();
 
@@ -14,7 +14,13 @@ authRoutes.post('/login', async (c) => {
   const { username, password } = body;
   if (!username || !password) return c.json({ error: 'Username and password required' }, 400);
 
-  const account = await ensureAdminAccount(c.env.DB, c.env);
+  let account;
+  try {
+    account = await ensureAdminAccount(c.env.DB, c.env);
+  } catch (err) {
+    if (err instanceof MissingCredentialsError) return c.json({ error: err.message }, 500);
+    throw err;
+  }
   if (username !== account.username) return c.json({ error: 'Invalid credentials' }, 401);
   if (!(await verifyPassword(c.env.DB, account.id, password))) return c.json({ error: 'Invalid credentials' }, 401);
 
